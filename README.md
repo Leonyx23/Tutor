@@ -11,7 +11,8 @@ Stufen von **Google Gemini** und, als Reserve, **Groq**.
   das Original bleibt auf dem Gerät und wird bei Bedarf automatisch neu hochgeladen.
 - **Hausaufgabe**: gibt Hinweise statt der fertigen Lösung und wartet auf deine Antwort.
 - Jederzeit dazwischenfragen (Text oder Sprache), „Anders erklären“, „Beispiel aus der Praxis“.
-- Vorlesen und Diktieren über die Sprachfunktionen des Browsers.
+- Vorlesen mit natürlichen Stimmen (Kerstin, Thorsten), die direkt auf dem Gerät laufen (Piper, kein Server, kein Limit,
+  nach dem ersten Laden offline). Ohne geladene Stimme spricht die Stimme des Geräts. Diktieren über den Browser.
 - Notizen und Quiz am Ende, falsche Antworten werden an der Tafel erklärt.
 - Alle Lektionen werden auf dem Gerät gespeichert und lassen sich wieder abspielen.
 - Hell als Karopapier, dunkel als Schiefertafel.
@@ -33,6 +34,8 @@ Der Tutor kann sich irren – Wichtiges mit Skript oder Atlas prüfen.
 - `js/providers.js` – Gemini/Groq, Modellwahl und automatischer Wechsel bei Tageslimit
 - `js/stream.js` – liest die Antwort Stück für Stück
 - `sw.js`, `manifest.webmanifest`, `icons/` – installierbare Web-App, offline nutzbar
+- `js/voice.js`, `js/tts-worker.js`, `tts/`, `voices/` – Vorlesen mit Piper: Engine (ONNX Runtime Web, espeak-ng) und zwei
+  deutsche Stimmen; Herkunft und Lizenzen in `tts/LIZENZEN.md`
 - `fonts/` – Schriften Shantell Sans und Atkinson Hyperlegible Next (SIL OFL 1.1, Lizenzen liegen bei), damit nichts von fremden Servern geladen wird
 
 ## Sicherheit

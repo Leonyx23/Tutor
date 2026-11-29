@@ -16,8 +16,30 @@ function bestVoice(lang, uri) {
   return vs.sort((a, b) => score(b) - score(a))[0] || null;
 }
 
+// Zeichen, die vorgelesen komisch klingen, in Wörter übersetzen (für beide Stimmen)
+export function speakable(text) {
+  return String(text)
+    .replace(/\s*(→|⇒|->|=>)\s*/g, ' – ').replace(/\s*(↔|<->)\s*/g, ' und ').replace(/\s*←\s*/g, ' – ')
+    .replace(/(\d)\s*×\s*(\d)/g, '$1 mal $2').replace(/\s*×\s*/g, ' mal ')
+    .replace(/≈\s*/g, 'ungefähr ').replace(/\s*±\s*/g, ' plus minus ')
+    .replace(/\s+/g, ' ').trim();
+}
+
+// Einzelne Sätze (für die natürliche Stimme); ganz kurze Stücke wie „Genau!“ hängen am nächsten Satz
+export function sentences(text) {
+  const parts = String(text).replace(/\s+/g, ' ').match(/[^.!?…]+[.!?…]*\s*/g) || [String(text)];
+  const out = [];
+  let cur = '';
+  for (const p of parts) {
+    cur += p;
+    if (cur.trim().length >= 25) { out.push(...chunks(cur)); cur = ''; }
+  }
+  if (cur.trim()) { if (out.length && cur.trim().length < 25) out[out.length - 1] += ' ' + cur.trim(); else out.push(cur.trim()); }
+  return out.map((x) => x.trim()).filter(Boolean);
+}
+
 // Sätze in Stücke ≤ 220 Zeichen (Chrome bricht lange Äußerungen sonst ab)
-function chunks(text) {
+export function chunks(text) {
   const parts = String(text).replace(/\s+/g, ' ').match(/[^.!?…]+[.!?…]*\s*/g) || [text];
   const out = [];
   let cur = '';
@@ -30,13 +52,37 @@ function chunks(text) {
 }
 
 export class Speaker {
-  constructor() { this.gen = 0; this.enabled = true; this.lang = 'de-DE'; this.rate = 1; this.voiceURI = ''; }
+  constructor(piper = null) { this.gen = 0; this.enabled = true; this.lang = 'de-DE'; this.rate = 1; this.voiceURI = ''; this.piper = piper; this.ctx = null; this.src = null; }
   get available() { return !!synth && typeof SpeechSynthesisUtterance !== 'undefined'; }
+
+  // Natürliche Stimme (Piper) nur, wenn sie gewählt und geladen ist und auf Deutsch gesprochen wird
+  get piperVoice() { return this.voiceURI.startsWith('piper:') ? this.voiceURI.slice(6) : ''; }
+  get usePiper() {
+    const v = this.piperVoice;
+    return !!(v && this.piper && this.piper.voice === v && /^de/i.test(this.lang) && this.audio());
+  }
+
+  audio() {
+    if (this.ctx) return this.ctx;
+    const AC = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext);
+    if (!AC) return null;
+    try { this.ctx = new AC(); } catch { return null; }
+    // iOS: wie Musik abspielen, damit der Ton nicht am Lautlos-Schalter hängt
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { /* egal */ }
+    return this.ctx;
+  }
 
   // Auf iOS muss das erste Sprechen aus einem Tippen heraus starten.
   unlock() {
+    if (this.piperVoice) { const ctx = this.audio(); if (ctx && ctx.state !== 'running') ctx.resume().catch(() => {}); }
     if (!this.available || this.unlocked) return;
     try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; synth.speak(u); this.unlocked = true; } catch { /* egal */ }
+  }
+
+  // Die nächsten Schritte schon vorrechnen, damit zwischen den Schritten keine Pause entsteht
+  prefetch(text) {
+    if (!text || !this.enabled || !this.usePiper) return;
+    for (const s of sentences(speakable(text))) this.piper.say(s, this.rate);
   }
 
   // Liefert ein Versprechen, das endet, wenn fertig gesprochen (oder gelesen) wurde.
@@ -44,10 +90,46 @@ export class Speaker {
     const my = ++this.gen;
     const readMs = Math.max(900, String(text).length * 55 / this.rate);
     if (!text) return Promise.resolve();
+    if (this.enabled && this.usePiper) return this.speakPiper(speakable(text), my, readMs);
     if (!this.enabled || !this.available) return this.wait(readMs, my);
+    return this.speakWeb(chunks(speakable(text)), my, readMs);
+  }
+
+  async speakPiper(text, my, readMs) {
+    const list = sentences(text); // Satz für Satz: der erste Ton kommt schneller
+    const jobs = list.map((s) => this.piper.say(s, this.rate)); // alle Sätze gleich in die Warteschlange
+    for (let i = 0; i < jobs.length; i++) {
+      const a = await jobs[i];
+      if (my !== this.gen) return;
+      // Sprach-KI streikt: den Rest mit der Gerätestimme (oder still mit Lesezeit)
+      if (!a) return this.available ? this.speakWeb(list.slice(i), my, readMs) : this.wait(readMs, my);
+      await this.play(a, my);
+      if (my !== this.gen) return;
+    }
+  }
+
+  play({ pcm, sampleRate }, my) {
+    const ctx = this.audio();
+    if (!ctx || my !== this.gen) return Promise.resolve();
+    if (ctx.state !== 'running') ctx.resume().catch(() => {});
+    const buf = ctx.createBuffer(1, pcm.length, sampleRate);
+    buf.copyToChannel(pcm, 0);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    return new Promise((resolve) => {
+      const done = () => { clearTimeout(guard); if (this.src === src) { this.src = null; this.srcDone = null; } resolve(); };
+      // Sicherheitsnetz, falls "ended" nie kommt (z. B. Audio auf iOS noch gesperrt)
+      const guard = setTimeout(done, (pcm.length / sampleRate) * 1000 + 1500);
+      src.onended = done;
+      this.src = src; this.srcDone = done;
+      try { src.start(); } catch { done(); }
+    });
+  }
+
+  speakWeb(list, my, readMs) {
     try { synth.cancel(); } catch { /* egal */ }
-    const voice = bestVoice(this.lang, this.voiceURI);
-    const list = chunks(text);
+    const voice = bestVoice(this.lang, this.piperVoice ? '' : this.voiceURI);
     return new Promise((resolve) => {
       let i = 0, settled = false;
       const done = () => { if (!settled) { settled = true; clearTimeout(guard); resolve(); } };
@@ -80,6 +162,8 @@ export class Speaker {
   stop() {
     this.gen++;
     if (this.waitRes) this.waitRes();
+    if (this.src) { const s = this.src, d = this.srcDone; s.onended = null; try { s.stop(); } catch { /* schon aus */ } if (d) d(); }
+    if (this.piper) this.piper.clear();
     try { synth && synth.cancel(); } catch { /* egal */ }
   }
 }

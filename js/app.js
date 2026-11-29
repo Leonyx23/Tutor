@@ -4,6 +4,7 @@ import { ObjectStream } from './stream.js';
 import { systemPrompt, toEvent, firstMessage, followUp, compose, LANGS, TEXT_MAX } from './prompt.js';
 import { settings, routerStore, lessons, blobs } from './store.js';
 import { Speaker, Listener, voicesFor } from './speech.js';
+import { Piper, VOICES, isCached, anyCached, FIRST_MB, MORE_MB } from './voice.js';
 
 const $ = (id) => document.getElementById(id);
 function h(tag, cls, text) {
@@ -29,7 +30,8 @@ const EXAMPLES = {
   homework: ['Berechne das Herzzeitvolumen bei einer Herzfrequenz von 70 pro Minute und 80 ml Schlagvolumen.', 'Welche Muskeln arbeiten bei der Kniebeuge exzentrisch?', 'Ordne die Hirnnerven I bis XII ihren Aufgaben zu.'],
 };
 
-const speaker = new Speaker();
+const piper = new Piper();
+const speaker = new Speaker(piper);
 const listener = new Listener();
 const S = { mode: 'topic', files: [], session: null, pendingStart: false, starting: false };
 
@@ -347,7 +349,11 @@ class Session {
     this.lastSay = ev.say || this.lastSay;
     const li = ev.say ? addTutor(ev.say, board.cur) : null;
     if (li) li.classList.add('now');
-    const [, els] = await Promise.all([speaker.speak(ev.say), board.draw(ev.draw, { animate: !reduced, plan: !ev.replay })]);
+    const spoken = speaker.speak(ev.say);
+    // erst die Sätze dieses Schritts, dann schon den nächsten Schritt vorrechnen (natürliche Stimme)
+    const ahead = this.ins[0] || this.main[0];
+    if (ahead) speaker.prefetch(ahead.say);
+    const [, els] = await Promise.all([spoken, board.draw(ev.draw, { animate: !reduced, plan: !ev.replay })]);
     if (li) { li.classList.remove('now'); li.dataset.page = board.cur; }
     if (ev.src === 'main') this.mainPage = board.cur; else this.insPage = board.cur;
     if (!ev.replay) {
@@ -878,10 +884,63 @@ function fillVoices() {
   const s = settings.get();
   const sel = $('sVoiceURI');
   const vs = voicesFor((LANGS[s.lang] || LANGS.de).tts);
-  sel.replaceChildren(new Option('Automatisch', ''));
-  for (const v of vs) sel.appendChild(new Option(v.name, v.voiceURI));
-  sel.value = vs.some((v) => v.voiceURI === s.voiceURI) ? s.voiceURI : '';
+  sel.replaceChildren();
+  // Natürliche Stimmen (laufen auf dem Gerät, nur Deutsch), danach die eingebauten Stimmen des Geräts
+  const nat = document.createElement('optgroup'); nat.label = 'Natürlich (nur Deutsch)';
+  for (const [id, v] of Object.entries(VOICES)) nat.appendChild(new Option(`${v.name}, ${v.hint}`, 'piper:' + id));
+  const dev = document.createElement('optgroup'); dev.label = 'Stimmen des Geräts';
+  dev.appendChild(new Option('Automatisch', ''));
+  for (const v of vs) dev.appendChild(new Option(v.name, v.voiceURI));
+  sel.append(nat, dev);
+  const known = s.voiceURI.startsWith('piper:') ? s.voiceURI.slice(6) in VOICES : vs.some((v) => v.voiceURI === s.voiceURI);
+  sel.value = known ? s.voiceURI : '';
+  updateVoiceBox();
 }
+
+// Natürliche Stimme: Stand anzeigen, laden (mit Fortschritt) und im Hintergrund bereitmachen
+const voiceUI = { loading: null, p: 0, error: '' };
+async function updateVoiceBox() {
+  const s = settings.get();
+  const id = s.voiceURI.startsWith('piper:') ? s.voiceURI.slice(6) : '';
+  $('voiceBox').hidden = !id;
+  if (!id) return;
+  const v = VOICES[id] || { name: 'Stimme' };
+  const st = $('voiceState'), bar = $('voiceBar'), btn = $('voiceLoad');
+  bar.hidden = true; btn.hidden = true;
+  if (!piper.available) { st.textContent = 'Natürliche Stimmen gehen in diesem Browser nicht. Ich nehme die Gerätestimme.'; return; }
+  if (voiceUI.loading === id) {
+    st.textContent = `${v.name} wird geladen … ${Math.round(voiceUI.p * 100)} %`;
+    bar.hidden = false; bar.firstElementChild.style.width = (voiceUI.p * 100).toFixed(1) + '%';
+    return;
+  }
+  const other = s.lang !== 'de' ? ' Bei anderen Sprachen als Deutsch spricht die Gerätestimme.' : '';
+  if (piper.voice === id) { st.textContent = `${v.name} ist bereit und läuft auf diesem Gerät, auch offline.${other}`; return; }
+  if (await isCached(id)) { loadVoice(id); return; }
+  const mb = (await anyCached()) ? MORE_MB : FIRST_MB;
+  st.textContent = `${voiceUI.error ? voiceUI.error + ' ' : ''}${v.name} ist noch nicht auf dem Gerät. Einmalig etwa ${mb} MB laden, am besten im WLAN. Bis dahin spricht die Gerätestimme.`;
+  btn.hidden = false; btn.textContent = `${v.name} laden (${mb} MB)`;
+}
+function loadVoice(id) {
+  if (voiceUI.loading === id) return;
+  voiceUI.loading = id; voiceUI.p = 0; voiceUI.error = '';
+  updateVoiceBox();
+  piper.load(id, (p) => { voiceUI.p = p; if ($('settings').open) updateVoiceBox(); })
+    .then((v) => { voiceUI.loading = null; updateVoiceBox(); if ($('settings').open && VOICES[v]) toast(`${VOICES[v].name} ist bereit`); })
+    .catch((e) => { console.warn('Stimme:', e); voiceUI.loading = null; voiceUI.error = navigator.onLine ? 'Das Laden hat nicht geklappt.' : 'Keine Verbindung zum Internet.'; updateVoiceBox(); });
+}
+$('voiceLoad').onclick = () => { const s = settings.get(); if (s.voiceURI.startsWith('piper:')) { speaker.unlock(); loadVoice(s.voiceURI.slice(6)); } };
+$('voiceTry').onclick = () => {
+  speaker.unlock(); speaker.stop();
+  const s = settings.get();
+  const name = s.voiceURI.startsWith('piper:') && piper.voice === s.voiceURI.slice(6) ? VOICES[piper.voice].name : '';
+  speaker.speak(`Hallo${name ? ', ich bin ' + name : ''}! So klinge ich, wenn ich dir etwas an der Tafel erkläre.`);
+};
+// Beim Start: liegt die gewählte natürliche Stimme schon auf dem Gerät, gleich bereitmachen (aus dem Speicher, ohne Netz)
+(async () => {
+  const s = settings.get();
+  const id = s.voiceURI.startsWith('piper:') ? s.voiceURI.slice(6) : '';
+  if (id && piper.available && await isCached(id)) loadVoice(id);
+})();
 if (window.speechSynthesis) speechSynthesis.addEventListener?.('voiceschanged', fillVoices);
 function openSettings() {
   const s = settings.get();
@@ -899,7 +958,12 @@ function openSettings() {
 }
 $('toSettings').onclick = openSettings;
 const bindSetting = (id, key, conv = (v) => v, prop = 'value') => {
-  $(id).addEventListener('change', () => { settings.set({ [key]: conv($(id)[prop]) }); applySettings(); if (key === 'lang') fillVoices(); });
+  $(id).addEventListener('change', () => {
+    settings.set({ [key]: conv($(id)[prop]) }); applySettings();
+    if (key === 'lang') fillVoices();
+    // Natürliche Stimme gewählt: gleich laden (das Wählen ist die Zustimmung zum einmaligen Download)
+    if (key === 'voiceURI') { const v = $(id).value; if (v.startsWith('piper:')) { speaker.unlock(); loadVoice(v.slice(6)); } else updateVoiceBox(); }
+  });
 };
 bindSetting('sGemini', 'geminiKey', (v) => v.trim());
 bindSetting('sGroq', 'groqKey', (v) => v.trim());
@@ -1005,5 +1069,5 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') addEventList
 if (!location.hash) history.replaceState(null, '', '#/');
 route();
 addEventListener('pagehide', () => { if (S.session) S.session.saveNow(); });
-if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) window.__tutorSession = () => S.session; // nur für Tests
+if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) { window.__tutorSession = () => S.session; window.__tutorSpeaker = speaker; } // nur für Tests
 document.addEventListener('visibilitychange', () => { if (document.hidden && S.session) S.session.saveNow(); });

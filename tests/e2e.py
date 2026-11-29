@@ -400,6 +400,48 @@ try:
         check(not foreign, f'Keine Anfragen an fremde Server (z. B. Google Fonts) {foreign[:3]}')
         ctx.close()
         b.close()
+
+        # Natürliche Stimme (Piper): laden, Probe hören, Lektion vorlesen, nach Neustart aus dem Speicher
+        b = p.chromium.launch(args=['--autoplay-policy=no-user-gesture-required'])
+        ctx = b.new_context(viewport={'width': 1180, 'height': 820})
+        page = ctx.new_page()
+        csp, errs, voice_req = [], [], []
+        page.add_init_script('''(() => { const AC = window.AudioContext; if (!AC) return; window.__played = [];
+          const orig = AC.prototype.createBufferSource;
+          AC.prototype.createBufferSource = function () { const s = orig.call(this); const st = s.start.bind(s);
+            s.start = (...a) => { window.__played.push({ t: performance.now(), d: s.buffer ? s.buffer.duration : 0 }); return st(...a); }; return s; }; })()''')
+        page.on('console', lambda m: csp.append(m.text) if 'Content Security Policy' in m.text else None)
+        page.on('pageerror', lambda e: errs.append(str(e)))
+        page.on('request', lambda r: voice_req.append(r.url) if '/voices/' in r.url or r.url.endswith('.data') else None)
+        page.route('**/generativelanguage.googleapis.com/**', handle_gemini)
+        page.goto(BASE)
+        page.evaluate("localStorage.setItem('tutor.settings', JSON.stringify({geminiKey:'G', voice:true, rate:1.3, speed:2}))")
+        page.reload(); page.wait_for_timeout(500)
+        page.click('#toSettings'); page.wait_for_timeout(300)
+        t0 = time.time()
+        page.select_option('#sVoiceURI', 'piper:de_DE-kerstin-medium')
+        page.wait_for_function("() => /bereit/.test(document.getElementById('voiceState').textContent)", timeout=120000)
+        check(True, f'Stimme Kerstin geladen ({time.time() - t0:.1f} s, lokal)')
+        page.screenshot(path=f'{OUT}/stimme-einstellungen.png')
+        page.click('#voiceTry'); page.wait_for_function("() => window.__played.length > 0", timeout=20000)
+        check(True, f'Probe hören spielt die natürliche Stimme ({page.evaluate("window.__played[0].d"):.1f} s Ton)')
+        page.keyboard.press('Escape'); page.wait_for_timeout(300)
+        page.evaluate("window.__played = []")
+        page.fill('#q', 'Wie funktioniert die Muskelpumpe?'); page.click('#start')
+        page.wait_for_selector('.card.quiz', timeout=90000)
+        played = page.evaluate("window.__played")
+        steps = page.locator('.msg.tutor').count()
+        check(len(played) >= steps, f'Lektion mit natürlicher Stimme vorgelesen ({len(played)} Tonstücke für {steps} Schritte)')
+        # Neustart: Stimme kommt aus dem Gerätespeicher, nicht nochmal aus dem Netz
+        voice_req.clear()
+        page.goto(BASE + '#/'); page.wait_for_timeout(300)
+        page.click('#toSettings')
+        page.wait_for_function("() => /bereit/.test(document.getElementById('voiceState').textContent)", timeout=30000)
+        check(not voice_req, f'Nach Neustart: Stimme aus dem Speicher, ohne Download ({voice_req[:2]})')
+        check(not csp, f'Stimme: Schutzregel (CSP) nicht verletzt {csp[:2]}')
+        check(not errs, f'Stimme: keine Seitenfehler {errs[:2]}')
+        ctx.close()
+        b.close()
 finally:
     srv.terminate(); slow.terminate()
 

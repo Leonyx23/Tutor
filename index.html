@@ -2,7 +2,7 @@
 <html lang="de">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://*.googleapis.com https://api.groq.com; object-src 'none'; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://*.googleapis.com https://api.groq.com; object-src 'none'; base-uri 'none'; form-action 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
 <meta name="color-scheme" content="light dark">
@@ -166,6 +166,12 @@
       <legend>Stimme und Tempo</legend>
       <label class="switch"><input id="sVoice" type="checkbox"> Vorlesen</label>
       <label class="field">Stimme <select id="sVoiceURI"><option value="">Automatisch</option></select></label>
+      <div id="voiceBox" class="voicebox" hidden>
+        <p id="voiceState" class="hint" role="status"></p>
+        <div id="voiceBar" class="bar" hidden><span></span></div>
+        <button type="button" id="voiceLoad" class="secondary" hidden>Stimme laden</button>
+      </div>
+      <button type="button" id="voiceTry" class="secondary">Probe hören</button>
       <label class="field"><span>Sprechtempo <output id="vRate" class="muted"></output></span><input id="sRate" type="range" min="0.7" max="1.5" step="0.05"></label>
       <label class="field"><span>Zeichentempo <output id="vSpeed" class="muted"></output></span><input id="sSpeed" type="range" min="0.6" max="2" step="0.1"></label>
       <label class="switch"><input id="sAuto" type="checkbox"> Automatisch zum nächsten Schritt</label>

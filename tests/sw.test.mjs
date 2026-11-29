@@ -61,3 +61,10 @@ test('Service Worker: KI-Anfragen und fremde Seiten fasst er nicht an', () => {
   assert.equal(fire(handlers, 'https://generativelanguage.googleapis.com/v1beta/models').resp, undefined);
   assert.equal(fire(handlers, 'https://leonyx23.github.io/muskelatlas/index.html').resp, undefined);
 });
+
+test('Service Worker: Stimmdateien der Sprach-KI fasst er nicht an (die speichert der Sprach-Worker selbst)', () => {
+  const { handlers } = loadSW({ fetchImpl: async () => res('x') });
+  assert.equal(fire(handlers, 'https://leonyx23.github.io/Tutor/voices/de_DE-kerstin-medium.onnx', 'cors').resp, undefined);
+  assert.equal(fire(handlers, 'https://leonyx23.github.io/Tutor/tts/piper_phonemize.data', 'cors').resp, undefined);
+  assert.notEqual(fire(handlers, 'https://leonyx23.github.io/Tutor/tts/piper_phonemize.js', 'no-cors').resp, undefined);
+});
