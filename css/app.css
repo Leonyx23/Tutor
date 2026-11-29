@@ -1,4 +1,19 @@
 /* Tutor – Karopapier (hell) und Schiefertafel (dunkel) */
+
+/* Schriften liegen im Repo (SIL OFL 1.1, Lizenzen in fonts/): kein Abruf bei Google, offline gleich */
+@font-face { font-family: 'Shantell Sans'; font-style: normal; font-display: swap; font-weight: 300 800;
+  src: url(../fonts/shantell-sans-latin.woff2) format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Shantell Sans'; font-style: normal; font-display: swap; font-weight: 300 800;
+  src: url(../fonts/shantell-sans-latin-ext.woff2) format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'Atkinson Hyperlegible Next'; font-style: normal; font-display: swap; font-weight: 200 800;
+  src: url(../fonts/atkinson-next-latin.woff2) format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Atkinson Hyperlegible Next'; font-style: normal; font-display: swap; font-weight: 200 800;
+  src: url(../fonts/atkinson-next-latin-ext.woff2) format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+
 :root {
   --desk: #EDF0F3;
   --surface: #FFFFFF;
@@ -18,11 +33,14 @@
   --blue: #1F6FE0;
   --red: #D7263D;
   --green: #12855A;
-  --orange: #DB6A00;
+  --orange: #B35600;
   --purple: #7B3FC4;
-  --gray: #7A808C;
+  --gray: #6A707B;
   --yellow: #FFE04A;
   --pink: #FF8DC6;
+  /* Gelb und Rosa als Strich oder Schrift: auf weißem Papier sonst kaum zu sehen */
+  --yellow-ink: #8F6400;
+  --pink-ink: #C4317E;
   --hl-op: .55;
   --hl-blend: multiply;
   --hand: 'Shantell Sans', 'Comic Neue', 'Segoe Print', 'Bradley Hand', cursive;
@@ -36,7 +54,7 @@
     --accent: #8CC4FF; --on-accent: #0B1A2B; --focus: #8CC4FF; --marker: #6B6224; --danger: #FF8A80;
     --paper: #24322D; --grid: rgba(255,255,255,.045);
     --ink: #F2F1EA; --black: #D9D8D0; --blue: #8CC4FF; --red: #FF8E8E; --green: #9BE3A5; --orange: #FFC07A;
-    --purple: #D2B0FF; --gray: #A9AEA8; --yellow: #F5E66B; --pink: #FF9ACB; --hl-op: .3; --hl-blend: screen;
+    --purple: #D2B0FF; --gray: #A9AEA8; --yellow: #F5E66B; --pink: #FF9ACB; --yellow-ink: #F5E66B; --pink-ink: #FF9ACB; --hl-op: .3; --hl-blend: screen;
     color-scheme: dark;
   }
 }
@@ -45,7 +63,7 @@
   --accent: #8CC4FF; --on-accent: #0B1A2B; --focus: #8CC4FF; --marker: #6B6224; --danger: #FF8A80;
   --paper: #24322D; --grid: rgba(255,255,255,.045);
   --ink: #F2F1EA; --black: #D9D8D0; --blue: #8CC4FF; --red: #FF8E8E; --green: #9BE3A5; --orange: #FFC07A;
-  --purple: #D2B0FF; --gray: #A9AEA8; --yellow: #F5E66B; --pink: #FF9ACB; --hl-op: .3; --hl-blend: screen;
+  --purple: #D2B0FF; --gray: #A9AEA8; --yellow: #F5E66B; --pink: #FF9ACB; --yellow-ink: #F5E66B; --pink-ink: #FF9ACB; --hl-op: .3; --hl-blend: screen;
   color-scheme: dark;
 }
 
@@ -61,6 +79,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 a { color: var(--accent); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 6px; }
+.sprite { position: absolute; }
 .vh { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .muted { color: var(--muted); }
 .spacer { flex: 1; }
@@ -127,7 +146,7 @@ a { color: var(--accent); }
 
 .composer { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 12px 12px 10px; }
 .composer:focus-within { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
-.composer textarea { width: 100%; border: 0; outline: 0; resize: vertical; min-height: 72px; background: transparent; font-size: 17px; line-height: 1.45; padding: 2px; }
+.composer textarea { width: 100%; border: 0; outline: 0; resize: none; min-height: 72px; max-height: 40vh; overflow-y: auto; background: transparent; font-size: 17px; line-height: 1.45; padding: 2px; }
 .composer-bar { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
 .tool {
   display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: transparent;
@@ -189,12 +208,13 @@ a { color: var(--accent); }
 .el .hl { fill: currentColor; opacity: var(--hl-op); mix-blend-mode: var(--hl-blend); }
 .c-ink { color: var(--ink); } .c-black { color: var(--black); } .c-blue { color: var(--blue); } .c-red { color: var(--red); }
 .c-green { color: var(--green); } .c-orange { color: var(--orange); } .c-purple { color: var(--purple); } .c-gray { color: var(--gray); }
-.c-yellow { color: var(--yellow); } .c-pink { color: var(--pink); }
+.c-yellow { color: var(--yellow-ink); } .c-pink { color: var(--pink-ink); }
+.k-mark.c-yellow { color: var(--yellow); } .k-mark.c-pink { color: var(--pink); }
 .k-mark.c-ink, .k-mark.c-blue { color: var(--blue); }
-.k-text.c-yellow .t, .k-label.c-yellow .t { fill: var(--orange); }
 
 .side { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .quick { flex: none; flex-wrap: nowrap; overflow-x: auto; padding: 6px 10px 6px; scrollbar-width: none; }
+.quick { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); }
 .quick::-webkit-scrollbar { display: none; }
 .quick .chip { flex: none; padding: 6px 12px; font-size: 14px; }
 .transcript { flex: 1; min-height: 0; overflow-y: auto; list-style: none; margin: 0; padding: 4px 14px 12px; display: flex; flex-direction: column; gap: 10px; overscroll-behavior: contain; }
@@ -261,8 +281,8 @@ a { color: var(--accent); }
   .stage { flex-direction: row; gap: 0; padding: 0 0 0 16px; }
   .board-wrap { flex: 1; min-width: 0; padding: 4px 16px 16px 0; display: flex; flex-direction: column; justify-content: center; }
   .board { max-width: calc((100dvh - 130px) * 4 / 3); }
-  .side { flex: none; width: 400px; border-left: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 45%, var(--desk)); }
-  .quick { flex-wrap: wrap; padding-top: 12px; }
+  .side { flex: none; width: clamp(330px, 30vw, 400px); border-left: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 45%, var(--desk)); }
+  .quick { flex-wrap: wrap; padding-top: 12px; -webkit-mask-image: none; mask-image: none; }
   .reply { background: transparent; }
   .view { padding-top: 8px; }
   .hero-t { font-size: 70px; }

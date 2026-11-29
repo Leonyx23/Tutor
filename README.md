@@ -33,9 +33,16 @@ Der Tutor kann sich irren – Wichtiges mit Skript oder Atlas prüfen.
 - `js/providers.js` – Gemini/Groq, Modellwahl und automatischer Wechsel bei Tageslimit
 - `js/stream.js` – liest die Antwort Stück für Stück
 - `sw.js`, `manifest.webmanifest`, `icons/` – installierbare Web-App, offline nutzbar
+- `fonts/` – Schriften Shantell Sans und Atkinson Hyperlegible Next (SIL OFL 1.1, Lizenzen liegen bei), damit nichts von fremden Servern geladen wird
+
+## Sicherheit
+- Die Seite erlaubt per Content-Security-Policy nur eigene Skripte und Verbindungen zu Google (Gemini) und Groq.
+- Antworten des Modells werden nur als Text und geprüfte Zeichen-Elemente angezeigt, nie als HTML.
+- Die Schlüssel liegen im Browser-Speicher dieser Domain. Alle Apps unter leonyx23.github.io teilen sich diese Domain.
 
 ## Tests
 ```
 node --test tests/*.test.mjs   # Kernlogik
 python3 tests/e2e.py           # Browser-Test mit nachgebauter API (Playwright)
+# tests/sw.test.mjs prüft den Service Worker (auch bei hängendem Netz)
 ```

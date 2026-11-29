@@ -156,7 +156,8 @@ export function normalizeElement(raw, nextId) {
       return el;
     }
     case 'ring': case 'under': {
-      if (raw.of) { el.of = str(raw.of, 24).replace(/[^\w-]/g, ''); return el; }
+      const of = raw.of ? str(raw.of, 24).replace(/[^\w-]/g, '') : '';
+      if (of) { el.of = of; return el; }
       const x = cx(raw.x), y = cy(raw.y), w = num(raw.w, NaN), h = num(raw.h, NaN);
       if (![x, y, w, h].every(Number.isFinite)) return null;
       Object.assign(el, { x, y, w: clamp(w, 4, W), h: clamp(h, 4, H) });

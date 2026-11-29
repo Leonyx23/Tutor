@@ -124,10 +124,12 @@ const MODE_INTRO = {
   homework: 'Hilf mir bitte bei dieser Aufgabe, ohne mir die Lösung zu verraten',
 };
 
+export const TEXT_MAX = 60000; // Zeichen pro Textdatei (etwa 20 Seiten), damit die kostenlose Stufe nicht überläuft
+
 export function firstMessage({ mode = 'topic', text = '', texts = [], files = [] }) {
   let t = `${MODE_INTRO[mode] || MODE_INTRO.topic}:\n${text.trim() || '(siehe Unterlagen)'}`;
   if (files.length) t += `\n\nIch habe ${files.length === 1 ? 'eine Datei' : files.length + ' Dateien'} angehängt: ${files.map((f) => f.name).join(', ')}.`;
-  for (const f of texts) t += `\n\n--- Inhalt von ${f.name} ---\n${f.text.slice(0, 60000)}`;
+  for (const f of texts) t += `\n\n--- Inhalt von ${f.name} ---\n${f.text.slice(0, TEXT_MAX)}`;
   return { role: 'user', text: t, files };
 }
 

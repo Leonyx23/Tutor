@@ -48,6 +48,18 @@ def free_port():
 
 PORT = free_port()
 srv = subprocess.Popen([sys.executable, '-m', 'http.server', str(PORT), '-d', ROOT], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+# Zweiter Server, der Schriften 3 s verzögert ausliefert (langsames Netz beim ersten Start)
+SLOW_PORT = free_port()
+SLOW_SRV = r'''
+import http.server, sys, time, functools
+class H(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.split('?')[0].endswith('.woff2'): time.sleep(3)
+        return super().do_GET()
+    def log_message(self, *a): pass
+http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), functools.partial(H, directory=sys.argv[2])).serve_forever()
+'''
+slow = subprocess.Popen([sys.executable, '-c', SLOW_SRV, str(SLOW_PORT), ROOT], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(0.8)
 BASE = f'http://127.0.0.1:{PORT}/'
 problems, log = [], []
@@ -128,13 +140,13 @@ try:
             page.locator('.qitem').nth(0).locator('.opt').nth(1).click()
             check(page.locator('.qitem').nth(0).locator('.opt.wrong').count() == 1, f'{scheme}: falsche Antwort markiert')
             page.locator('.qitem').nth(0).locator('text=An der Tafel erklären').click()
-            page.wait_for_function("document.getElementById('pgInfo').textContent === 'Seite 3 von 3'", timeout=15000)
+            page.wait_for_function("() => document.getElementById('pgInfo').textContent === 'Seite 3 von 3'", timeout=15000)
             check(True, f'{scheme}: Quiz-Erklärung auf neuer Tafelseite')
             page.wait_for_timeout(2500)
             # Zwischenfrage
             page.fill('#r', 'Warum sind Venen anders gebaut?')
             page.press('#r', 'Enter')
-            page.wait_for_function("document.getElementById('pgInfo').textContent === 'Seite 4 von 4'", timeout=15000)
+            page.wait_for_function("() => document.getElementById('pgInfo').textContent === 'Seite 4 von 4'", timeout=15000)
             check(True, f'{scheme}: Zwischenfrage beantwortet')
             page.wait_for_timeout(3500)
             page.screenshot(path=f'{OUT}/{scheme}-7-question.png')
@@ -188,7 +200,7 @@ try:
         page.evaluate("location.hash = '#/'"); page.wait_for_timeout(100)
         page.click('.mode[data-mode=homework]')
         page.fill('#q', 'Berechne das HZV, Wechseltest'); page.click('#start')
-        page.wait_for_function("document.getElementById('r').placeholder === 'Deine Antwort …'", timeout=20000)
+        page.wait_for_function("() => document.getElementById('r').placeholder === 'Deine Antwort …'", timeout=20000)
         page.wait_for_timeout(1500)
         boards = page.evaluate("""new Promise(r => { const q = indexedDB.open('tutor'); q.onsuccess = () => { const t = q.result.transaction('lessons').objectStore('lessons').getAll(); t.onsuccess = () => r(t.result.filter(l => /Wechseltest/.test(l.prompt)).map(l => ({ prompt: l.prompt, texts: (l.pages || []).flat().map(e => e.s || '').join(' ') }))); }; })""")
         a = next(x for x in boards if 'Muskelpumpe' in x['prompt'])
@@ -199,7 +211,7 @@ try:
         page.goto(BASE + '#/'); page.wait_for_timeout(400)
         page.click('.mode[data-mode=homework]')
         page.fill('#q', 'Berechne das HZV bei HF 70 und SV 80 ml'); page.click('#start')
-        page.wait_for_function("(document.querySelector('.msg.me')||{}).textContent?.includes('HF 70 und SV') && document.querySelectorAll('.msg.tutor').length === 2 && document.getElementById('r').placeholder === 'Deine Antwort …'", timeout=20000)
+        page.wait_for_function("() => (document.querySelector('.msg.me')||{}).textContent?.includes('HF 70 und SV') && document.querySelectorAll('.msg.tutor').length === 2 && document.getElementById('r').placeholder === 'Deine Antwort …'", timeout=20000)
         check(page.locator('.msg.tutor').count() == 2, 'Hausaufgabe: wartet nach der Frage')
         page.screenshot(path=f'{OUT}/homework-ask.png')
         page.fill('#r', 'multiplizieren'); page.press('#r', 'Enter')
@@ -219,7 +231,7 @@ try:
             up["start"] += 1
             h = {'access-control-allow-origin': '*', 'content-type': 'application/json'}
             if up["expose"]:
-                h['x-goog-upload-url'] = 'https://upload.mock/u1'
+                h['x-goog-upload-url'] = 'https://generativelanguage.googleapis.com/upload/v1beta/files?upload_id=u1&upload_protocol=resumable'
                 h['access-control-expose-headers'] = 'x-goog-upload-url'
             route.fulfill(status=200, headers=h, body='{}')
         def handle_upload_bytes(route):
@@ -231,8 +243,8 @@ try:
         page = ctx.new_page()
         errs = []
         page.on('pageerror', lambda e: errs.append(str(e)))
-        page.route('**/upload/v1beta/files**', handle_upload_start)
-        page.route('https://upload.mock/**', handle_upload_bytes)
+        # Wie bei Google: die Adresse für die Bytes liegt auf demselben Server (passt zur Schutzregel)
+        page.route('**/upload/v1beta/files**', lambda r: handle_upload_bytes(r) if 'upload_id=' in r.request.url else handle_upload_start(r))
         page.route('**/generativelanguage.googleapis.com/v1beta/**', handle_gemini)
         page.goto(BASE)
         page.evaluate("localStorage.setItem('tutor.settings', JSON.stringify({geminiKey:'G', voice:false, rate:1.5, speed:2}))")
@@ -250,14 +262,14 @@ try:
         check('inlineData' not in last, 'große PDF nicht direkt in der Anfrage')
         page.wait_for_selector('.card.quiz', timeout=40000)
         page.fill('#r', 'Was ist die Systole?'); page.press('#r', 'Enter')
-        page.wait_for_function("document.querySelectorAll('.msg.tutor').length >= 5", timeout=20000)
+        page.wait_for_function("() => document.querySelectorAll('.msg.tutor').length >= 5", timeout=20000)
         check(up["start"] == 1, 'Folgefrage lädt die Datei nicht nochmal hoch')
         n_blobs = page.evaluate("""new Promise(r => { const q = indexedDB.open('tutor'); q.onsuccess = () => { const t = q.result.transaction('blobs').objectStore('blobs').count(); t.onsuccess = () => r(t.result); }; })""")
         check(n_blobs == 1, f'Original-PDF auf dem Gerät gespeichert ({n_blobs})')
         # nach 48 Stunden: Datei abgelaufen -> wird aus dem Gerätespeicher neu hochgeladen
         page.evaluate("""(() => { const f = window.__tutorSession().l.first.files[0]; f.expires = '2000-01-01T00:00:00Z'; window.__tutorSession().blobCache.clear(); })()""")
         page.fill('#r', 'Und die Diastole?'); page.press('#r', 'Enter')
-        page.wait_for_function("document.querySelectorAll('.msg.tutor').length >= 6", timeout=20000)
+        page.wait_for_function("() => document.querySelectorAll('.msg.tutor').length >= 6", timeout=20000)
         check(up["start"] == 2, f'Abgelaufene Datei aus dem Gerätespeicher neu hochgeladen ({up["start"]})')
         page.evaluate("""(async () => { const s = window.__tutorSession(); const f = s.l.first.files[0]; delete f.uri; await Promise.all([s.prepareFiles(), s.prepareFiles()]); })()""")
         check(up["start"] == 3, f'Zwei Anfragen gleichzeitig: Datei nur einmal hochgeladen ({up["start"]})')
@@ -345,9 +357,51 @@ try:
         check(all(until(v) - time.time() < 120 for v in blocks.values()), f'Minutengrenze sperrt nur kurz ({blocks})')
         check(not errs, f'Desktop: keine Seitenfehler {errs[:3]}')
         ctx.close()
+
+        # Sicherheit und Schrift: Schutzregel (CSP) verletzt nichts, keine Anfragen an fremde Server,
+        # und kommt die Handschrift spät, steht trotzdem nichts übereinander oder über dem Rand
+        mode["quota"] = False
+        FONT_LATE = [{"t":"meta","title":"Blutdruck"},{"t":"step","say":"Eins.","draw":[
+            {"k":"box","x":40,"y":60,"w":170,"h":60,"s":"Barorezeptoren melden Blutdruck","id":"b1","size":26},
+            {"k":"text","x":40,"y":220,"s":"Sympathikus erhöht Herzfrequenz und Kontraktilität","size":30,"id":"t1"},
+            {"k":"text","x":420,"y":300,"s":"Gefäßwiderstand steigt","size":30,"id":"t2"},
+            {"k":"text","x":40,"y":300,"s":"Vasokonstriktion der Arteriolen","size":30,"id":"t3"}]},{"t":"end"}]
+        ctx = b.new_context(viewport={'width': 1180, 'height': 820})
+        page = ctx.new_page()
+        foreign, csp = [], []
+        page.on('request', lambda r: foreign.append(r.url) if not r.url.startswith('http://127.0.0.1:') and 'googleapis.com/v1beta' not in r.url and 'googleapis.com/upload' not in r.url and 'api.groq.com' not in r.url and not r.url.startswith('data:') and not r.url.startswith('blob:') else None)
+        page.on('console', lambda m: csp.append(m.text) if 'Content Security Policy' in m.text else None)
+        def gem_font(route):
+            if route.request.method == 'GET': return route.fulfill(status=200, content_type='application/json', body=json.dumps(GEMINI_MODELS))
+            route.fulfill(status=200, headers={'content-type': 'text/event-stream'}, body=sse_gemini(FONT_LATE))
+        page.route('**/generativelanguage.googleapis.com/**', gem_font)
+        page.goto(BASE.replace(f':{PORT}/', f':{SLOW_PORT}/'), wait_until='commit')
+        page.evaluate("localStorage.setItem('tutor.settings', JSON.stringify({geminiKey:'G', voice:false, speed:2}))")
+        page.wait_for_selector('#q'); page.fill('#q', 'Blutdruck'); page.click('#start')
+        page.wait_for_selector('#board .el.k-text', timeout=20000); page.wait_for_timeout(6000)
+        bad = page.evaluate('''() => {
+          const out = [];
+          const items = [...document.querySelectorAll('#board .page:not([hidden]) .el')].map(g => { const ts = [...g.querySelectorAll('text')]; if (!ts.length) return null;
+            let x1=1e9,y1=1e9,x2=-1e9,y2=-1e9; ts.forEach(t => { const b = t.getBBox(); x1=Math.min(x1,b.x); y1=Math.min(y1,b.y); x2=Math.max(x2,b.x+b.width); y2=Math.max(y2,b.y+b.height); });
+            const r = g.classList.contains('k-box') ? g.querySelector('path.s').getBBox() : null;
+            return { id: g.dataset.id, x1, y1, x2, y2, r }; }).filter(Boolean);
+          for (const a of items) { if (a.x2 > 800) out.push(a.id + ' über den Rand'); if (a.r && a.x2 > a.r.x + a.r.width + 2) out.push(a.id + ' ragt aus dem Kasten'); }
+          for (let i = 0; i < items.length; i++) for (let j = i + 1; j < items.length; j++) { const a = items[i], c = items[j];
+            if (Math.min(a.x2, c.x2) - Math.max(a.x1, c.x1) > 2 && Math.min(a.y2, c.y2) - Math.max(a.y1, c.y1) > 2) out.push(a.id + ' überlappt ' + c.id); }
+          return out; }''')
+        check(not bad, f'Späte Handschrift: nichts übereinander oder über den Rand {bad}')
+        page.screenshot(path=f'{OUT}/font-late.png')
+        # Sehr lange Textdatei: Hinweis statt stillem Kürzen
+        page.goto(BASE.replace(f':{PORT}/', f':{SLOW_PORT}/') + '#/'); page.wait_for_timeout(400)
+        page.set_input_files('#file', files=[{'name': 'skript.txt', 'mimeType': 'text/plain', 'buffer': ('Satz über die Niere. ' * 4000).encode()}])
+        page.wait_for_timeout(400)
+        check('nur den Anfang' in page.inner_text('#toast'), f'Lange Textdatei: Hinweis ({page.inner_text("#toast")[:80]})')
+        check(not csp, f'Schutzregel (CSP) wird nirgends verletzt {csp[:2]}')
+        check(not foreign, f'Keine Anfragen an fremde Server (z. B. Google Fonts) {foreign[:3]}')
+        ctx.close()
         b.close()
 finally:
-    srv.terminate()
+    srv.terminate(); slow.terminate()
 
 print('\n'.join(log))
 print('\n'.join(problems) if problems else 'ALLES OK')

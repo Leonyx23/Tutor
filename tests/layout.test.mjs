@@ -71,3 +71,12 @@ test('normalizeElement macht aus -> und => echte Pfeile', () => {
   const t = normalizeElement({ k: 'table', x: 10, y: 40, cols: ['a->b'], rows: [['x -> y']] }, () => 't');
   assert.deepEqual([t.cols[0], t.rows[0][0]], ['a→b', 'x → y']);
 });
+
+test('Ring oder Unterstrich mit unbrauchbarem "of" fällt auf Koordinaten zurück oder wird verworfen', () => {
+  let n = 0; const id = () => 'e' + (++n);
+  // "of" bleibt nach dem Säubern leer: ohne Koordinaten verwerfen (sonst unsichtbarer Pfad mit NaN)
+  assert.equal(normalizeElement({ k: 'ring', of: [] }, id), null);
+  assert.equal(normalizeElement({ k: 'under', of: '#' }, id), null);
+  const r = normalizeElement({ k: 'ring', of: '@', x: 10, y: 20, w: 30, h: 40 }, id);
+  assert.deepEqual([r.x, r.y, r.w, r.h, r.of], [10, 20, 30, 40, undefined]);
+});

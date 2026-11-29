@@ -88,6 +88,15 @@ function catmull(pts, closed) {
   return closed ? d + ' Z' : d;
 }
 
+// Erst die Handschrift laden, dann messen: sonst plant die Tafel mit den Breiten einer Ersatzschrift
+// und Text ragt später über Kästen und den Rand. Spätestens 8 s nach dem Öffnen geht es auch ohne (die erste Antwort braucht meist länger).
+export const handReady = typeof document !== 'undefined' && document.fonts
+  ? Promise.race([
+    Promise.all(['500 28px "Shantell Sans"', '700 28px "Shantell Sans"'].map((f) => document.fonts.load(f))).catch(() => {}),
+    new Promise((r) => setTimeout(r, 8000)),
+  ])
+  : Promise.resolve();
+
 export class Board {
   constructor(host, { onChange } = {}) {
     this.host = host;
@@ -173,6 +182,8 @@ export class Board {
   async draw(raw, { animate = true, plan = true } = {}) {
     this.skipping = false;
     const myGen = this.gen;
+    await handReady;
+    if (this.gen !== myGen) return [];
     const els = [];
     const erased = []; // Wegwischen gehört zum Schritt (für die Wiedergabe)
     for (const r of raw || []) {

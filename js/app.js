@@ -1,7 +1,7 @@
-import { Board } from './board.js';
+import { Board, handReady } from './board.js';
 import { Router, TutorError, geminiUpload, needsUpload } from './providers.js';
 import { ObjectStream } from './stream.js';
-import { systemPrompt, toEvent, firstMessage, followUp, compose, LANGS } from './prompt.js';
+import { systemPrompt, toEvent, firstMessage, followUp, compose, LANGS, TEXT_MAX } from './prompt.js';
 import { settings, routerStore, lessons, blobs } from './store.js';
 import { Speaker, Listener, voicesFor } from './speech.js';
 
@@ -13,6 +13,7 @@ function h(tag, cls, text) {
   return e;
 }
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+const fmtX = (v) => Number(v).toFixed(2).replace(/0$/, '').replace('.', ',') + ' ×';
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -39,6 +40,10 @@ function applySettings() {
   speaker.lang = (LANGS[s.lang] || LANGS.de).tts;
   board.speed = s.speed;
   document.documentElement.dataset.theme = s.theme === 'auto' ? '' : s.theme;
+  // Statusleiste passend zur gewählten Darstellung (nicht nur zur Systemeinstellung)
+  const tc = { light: '#EDF0F3', dark: '#151A1B' };
+  $('tcLight').content = tc[s.theme] || tc.light; $('tcDark').content = tc[s.theme] || tc.dark;
+  $('vRate').textContent = fmtX(s.rate); $('vSpeed').textContent = fmtX(s.speed);
   document.documentElement.lang = s.lang || 'de';
 }
 
@@ -72,7 +77,7 @@ let toastT;
 function toast(msg) {
   const t = $('toast');
   t.textContent = msg; t.classList.add('on');
-  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 2800);
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), Math.max(2800, msg.length * 60)); // lange Hinweise länger zeigen
 }
 function shortTitle(text) {
   const w = String(text).replace(/\s+/g, ' ').trim().split(' ');
@@ -634,7 +639,7 @@ function setMode(mode) {
   const ex = $('examples'); ex.replaceChildren();
   for (const t of EXAMPLES[mode]) {
     const b = h('button', 'chip', t); b.type = 'button';
-    b.onclick = () => { $('q').value = t; $('q').focus(); };
+    b.onclick = () => { $('q').value = t; fitQ(); $('q').focus(); };
     ex.appendChild(b);
   }
 }
@@ -677,7 +682,12 @@ $('file').onchange = async (e) => {
       const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(name);
       if (isImg && file.size <= 25 * 1024 * 1024) S.files.push({ name, ...(await imageToB64(file)) });
       else if (isImg || isPdf) S.files.push({ name, mime: isPdf ? 'application/pdf' : (file.type || 'image/jpeg'), blob: file, size: file.size, id: uid() });
-      else if (/^text\//.test(file.type) || /\.(txt|md|csv)$/i.test(name)) S.files.push({ name, text: await file.text() });
+      else if (/^text\//.test(file.type) || /\.(txt|md|csv)$/i.test(name)) {
+        const text = await file.text();
+        // Der Tutor liest pro Textdatei nur den Anfang (siehe TEXT_MAX in prompt.js); lieber sagen als still kürzen
+        if (text.length > TEXT_MAX) toast(`${name} ist sehr lang. Ich lese nur den Anfang (etwa ${Math.round(TEXT_MAX / 3000)} Seiten). Als PDF geht mehr.`);
+        S.files.push({ name, text });
+      }
       else if (/\.(pptx?|key|docx?)$/i.test(name)) toast(`${name}: bitte vorher als PDF speichern`);
       else toast(`${name}: bitte als PDF, Foto oder Textdatei anhängen`);
     } catch { toast(`${name} ließ sich nicht lesen`); }
@@ -687,6 +697,9 @@ $('file').onchange = async (e) => {
 };
 
 $('ask').onsubmit = (e) => { e.preventDefault(); startLesson(); };
+// Eingabefeld wächst mit dem Text (statt Zieh-Griff, den es auf dem iPad nicht gibt)
+function fitQ() { const q = $('q'); q.style.height = 'auto'; q.style.height = q.scrollHeight + 'px'; }
+$('q').addEventListener('input', fitQ);
 $('q').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); startLesson(); } });
 
 async function startLesson() {
@@ -717,8 +730,8 @@ async function startLesson() {
       prompt: text, fileNames: files.map((f) => f.name), first,
       turns: [], script: [], pages: [], notes: null, quiz: null, quizState: {}, done: false, model: '',
     };
-    await lessons.save(lesson).catch(() => {});
-    $('q').value = ''; S.files = []; renderFiles();
+    await lessons.save(lesson).catch(() => toast('Die Lektion lässt sich auf diesem Gerät nicht speichern (Speicher voll?).'));
+    $('q').value = ''; fitQ(); S.files = []; renderFiles();
     if (S.session) S.session.stop();
     const sess = new Session(lesson);
     sess.blobCache = cache;
@@ -785,7 +798,7 @@ function dictate(btn, onText, onEnd) {
 }
 $('micHome').onclick = () => {
   const base = $('q').value ? $('q').value.replace(/\s*$/, ' ') : '';
-  dictate($('micHome'), (t) => { $('q').value = base + t; });
+  dictate($('micHome'), (t) => { $('q').value = base + t; fitQ(); });
 };
 $('micLesson').onclick = () => {
   const s = S.session;
@@ -894,6 +907,8 @@ bindSetting('sVoice', 'voice', Boolean, 'checked');
 bindSetting('sAuto', 'auto', Boolean, 'checked');
 bindSetting('sRate', 'rate', Number);
 bindSetting('sSpeed', 'speed', Number);
+$('sRate').addEventListener('input', () => { $('vRate').textContent = fmtX($('sRate').value); });
+$('sSpeed').addEventListener('input', () => { $('vSpeed').textContent = fmtX($('sSpeed').value); });
 bindSetting('sVoiceURI', 'voiceURI');
 bindSetting('sLang', 'lang');
 bindSetting('sAbout', 'about', (v) => v.trim());
@@ -923,7 +938,9 @@ $('testKeys').onclick = async () => {
 $('wipe').onclick = async () => {
   if (!confirm('Wirklich alle Lektionen löschen? Das lässt sich nicht rückgängig machen.')) return;
   if (S.session) { S.session.stop(false); S.session = null; }
-  await lessons.clear(); await blobs.clear().catch(() => {}); toast('Alle Lektionen gelöscht'); renderRecent();
+  try { await lessons.clear(); await blobs.clear().catch(() => {}); toast('Alle Lektionen gelöscht'); }
+  catch { toast('Löschen hat nicht geklappt. Lade die Seite neu und versuch es nochmal.'); }
+  renderRecent();
 };
 
 // Ersteinrichtung
@@ -983,7 +1000,8 @@ function heroInk() {
 // ---------------- Los ----------------
 applySettings();
 setMode('topic');
-(document.fonts ? document.fonts.ready : Promise.resolve()).then(heroInk);
+handReady.then(heroInk); // erst messen, wenn die Handschrift da ist
+if ('serviceWorker' in navigator && location.protocol === 'https:') addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
 if (!location.hash) history.replaceState(null, '', '#/');
 route();
 addEventListener('pagehide', () => { if (S.session) S.session.saveNow(); });
