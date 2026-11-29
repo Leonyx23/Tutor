@@ -191,6 +191,21 @@ function nearestFree(el, obstacles, maxR) {
   return null;
 }
 
+// Ganze Seite nach dem nächstgelegenen freien Platz absuchen (für Tabellen und freien Text)
+function scanFree(el, obstacles) {
+  const b = textRect(el);
+  let best = null;
+  for (let y = MARGIN; y + b.h <= H - MARGIN; y += 12) {
+    for (let x = MARGIN; x + b.w <= W - MARGIN; x += 12) {
+      const d = Math.hypot(x - b.x, y - b.y);
+      if (best && d >= best.d) continue;
+      const r = { x, y, w: b.w, h: b.h };
+      if (!obstacles.some((o) => hits(r, o))) best = { d, dx: x - b.x, dy: y - b.y };
+    }
+  }
+  return best ? shift(el, best.dx, best.dy) : null;
+}
+
 export function placeTexty(el, obstacles, { maxR = 240 } = {}) {
   const tries = [{ el, cost: 0 }];
   if (el.k === 'text' || el.k === 'label') {
@@ -205,7 +220,8 @@ export function placeTexty(el, obstacles, { maxR = 240 } = {}) {
     if (found && (!best || found.r + t.cost < best.score)) best = { el: found.el, score: found.r + t.cost };
     if (found && found.r === 0 && t.cost === 0) break;
   }
-  return best ? best.el : null;
+  if (best) return best.el;
+  return el.k === 'table' || el.k === 'text' ? scanFree(el, obstacles) : null;
 }
 
 // Pfeile/Beschriftungen, die an einem verschobenen Element hingen, mitziehen

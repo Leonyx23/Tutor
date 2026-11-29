@@ -21,7 +21,8 @@ const num = (v, d) => { const n = typeof v === 'string' ? parseFloat(v) : v; ret
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const cx = (v) => clamp(num(v, NaN), 0, W);
 const cy = (v) => clamp(num(v, NaN), 0, H);
-const str = (v, max = 160) => (v == null ? '' : String(v)).slice(0, max);
+// Text vom Modell: Länge begrenzen, ASCII-Pfeile in echte Pfeile
+const str = (v, max = 160) => (v == null ? '' : String(v)).slice(0, max).replace(/<->/g, '↔').replace(/->/g, '→').replace(/=>/g, '⇒').replace(/<-/g, '←');
 
 function color(v, d = 'ink') {
   if (typeof v !== 'string') return d;

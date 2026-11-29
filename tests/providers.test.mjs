@@ -41,6 +41,7 @@ const gem = (t) => `data: ${JSON.stringify({ candidates: [{ content: { parts: [{
 const groqChunk = (t) => `data: ${JSON.stringify({ choices: [{ delta: { content: t } }] })}\n\n`;
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
+const untilOf = (v) => new Date(typeof v === 'string' ? v : v.u);
 function memStore() { const m = new Map(); return { get: (k) => m.get(k), set: (k, v) => m.set(k, v), m }; }
 
 function mockFetch(handlers) {
@@ -251,7 +252,7 @@ test('429 pro Minute sperrt das Modell nur kurz (retryDelay), nicht bis morgen',
   ]);
   const r = new Router({ keys: { gemini: 'G' }, fetch, store, now: () => now });
   await r.stream({ system: 'S', messages: [{ role: 'user', text: 'x' }] }, () => {});
-  const until = new Date(store.get('block')['gemini-3.7-flash']);
+  const until = untilOf(store.get('block')['gemini-3.7-flash']);
   assert.ok(until - now <= 40000 && until - now >= 30000, until.toISOString());
 });
 
@@ -265,7 +266,7 @@ test('429 pro Tag sperrt bis Mitternacht Pacific', async () => {
   ]);
   const r = new Router({ keys: { gemini: 'G' }, fetch, store, now: () => now });
   await r.stream({ system: 'S', messages: [{ role: 'user', text: 'x' }] }, () => {});
-  assert.equal(store.get('block')['gemini-3.7-flash'], '2026-11-28T08:00:00.000Z');
+  assert.equal(untilOf(store.get('block')['gemini-3.7-flash']).toISOString(), '2026-11-28T08:00:00.000Z');
 });
 
 test('alle Modelle nur kurz gesperrt: Fehler rate mit Wartezeit statt „für heute aufgebraucht“', async () => {
@@ -296,6 +297,90 @@ test('429 ohne Details: kurze Sperre, kein ganzer Tag', async () => {
   ]);
   const r = new Router({ keys: { gemini: 'G' }, fetch, store, now: () => now });
   await r.stream({ system: 'S', messages: [{ role: 'user', text: 'x' }] }, () => {});
-  const until = new Date(store.get('block')['gemini-3.7-flash']);
+  const until = untilOf(store.get('block')['gemini-3.7-flash']);
   assert.ok(until - now <= 5 * 60000, until.toISOString());
+});
+
+// ---- überlastete oder hängende Modelle ----
+const hanging = (opts) => new Promise((res, rej) => {
+  opts.signal?.addEventListener('abort', () => rej(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+});
+const silentStream = () => new Response(new ReadableStream({ start() {} }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+
+test('Modell schickt nichts: nach der Zeitgrenze nächstes Modell, das hängende wird 15 Minuten übersprungen', async () => {
+  const store = memStore();
+  const now = new Date('2026-11-29T04:00:00Z');
+  const fetch = mockFetch([
+    [/\/v1beta\/models\?/, () => json(200, GEMINI_LIST)],
+    [/gemini-3\.7-flash:stream/, () => silentStream()],
+    [/gemini-3\.6-flash:stream/, (u, o) => hanging(o)],
+    [/streamGenerateContent/, () => sse([gem('ok')])],
+  ]);
+  const r = new Router({ keys: { gemini: 'G' }, fetch, store, now: () => now, firstTokenMs: 40 });
+  let text = '';
+  const info = await r.stream({ system: 'S', messages: [{ role: 'user', text: 'x' }] }, (d) => { text += d; });
+  assert.equal(info.model, 'gemini-3.5-flash');
+  assert.equal(text, 'ok');
+  const b = store.get('block');
+  for (const m of ['gemini-3.7-flash', 'gemini-3.6-flash']) {
+    const mins = (untilOf(b[m]) - now) / 60000;
+    assert.ok(mins >= 14 && mins <= 16, m + ' ' + mins);
+  }
+});
+
+test('503 „hohe Nachfrage“: nächstes Modell, das überlastete 5 Minuten übersprungen', async () => {
+  const store = memStore();
+  const now = new Date('2026-11-29T04:00:00Z');
+  const fetch = mockFetch([
+    [/\/v1beta\/models\?/, () => json(200, GEMINI_LIST)],
+    [/gemini-3\.7-flash:stream/, () => json(503, { error: { code: 503, status: 'UNAVAILABLE', message: 'This model is currently experiencing high demand.' } })],
+    [/streamGenerateContent/, () => sse([gem('ok')])],
+  ]);
+  const r = new Router({ keys: { gemini: 'G' }, fetch, store, now: () => now });
+  const info = await r.stream({ system: 'S', messages: [{ role: 'user', text: 'x' }] }, () => {});
+  assert.equal(info.model, 'gemini-3.6-flash');
+  const mins = (untilOf(store.get('block')['gemini-3.7-flash']) - now) / 60000;
+  assert.ok(mins >= 4 && mins <= 6, String(mins));
+});
+
+test('alle überlastet: Fehler busy', async () => {
+  const fetch = mockFetch([
+    [/\/v1beta\/models\?/, () => json(200, GEMINI_LIST)],
+    [/streamGenerateContent/, () => json(503, { error: { code: 503, status: 'UNAVAILABLE', message: 'high demand' } })],
+  ]);
+  const r = new Router({ keys: { gemini: 'G' }, fetch, store: memStore() });
+  await assert.rejects(r.stream({ system: 'S', messages: [{ role: 'user', text: 'x' }] }, () => {}), (e) => e.code === 'busy');
+});
+
+test('Abbrechen von außen bleibt ein Abbruch (kein Modellwechsel)', async () => {
+  const fetch = mockFetch([
+    [/\/v1beta\/models\?/, () => json(200, GEMINI_LIST)],
+    [/streamGenerateContent/, () => silentStream()],
+  ]);
+  const r = new Router({ keys: { gemini: 'G' }, fetch, store: memStore(), firstTokenMs: 5000 });
+  const ctrl = new AbortController();
+  setTimeout(() => ctrl.abort(), 30);
+  await assert.rejects(r.stream({ system: 'S', messages: [{ role: 'user', text: 'x' }] }, () => {}, ctrl.signal), (e) => e.code === 'aborted');
+  assert.equal(fetch.calls.filter((c) => /streamGenerateContent/.test(c.url)).length, 1);
+});
+
+test('zuletzt schnelles Modell wird beim nächsten Mal zuerst genommen (3 Stunden lang)', async () => {
+  const store = memStore();
+  let now = new Date('2026-11-29T04:00:00Z');
+  const seen = [];
+  const fetch = mockFetch([
+    [/\/v1beta\/models\?/, () => json(200, GEMINI_LIST)],
+    [/streamGenerateContent/, (u) => { const m = u.split('/models/')[1].split(':')[0]; seen.push(m); return m === 'gemini-3.5-flash' ? sse([gem('ok')]) : json(503, { error: { code: 503, message: 'high demand' } }); }],
+  ]);
+  const r = new Router({ keys: { gemini: 'G' }, fetch, store, now: () => now });
+  await r.stream({ system: 'S', messages: [{ role: 'user', text: 'x' }] }, () => {});
+  assert.deepEqual(seen, ['gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash']);
+  now = new Date(+now + 30 * 60000); // nach 30 Minuten: Sperren sind abgelaufen, trotzdem zuerst 3.5
+  seen.length = 0;
+  await r.stream({ system: 'S', messages: [{ role: 'user', text: 'y' }] }, () => {});
+  assert.deepEqual(seen, ['gemini-3.5-flash']);
+  now = new Date(+now + 4 * 3600000); // nach 4 Stunden wieder das beste zuerst
+  seen.length = 0;
+  await r.stream({ system: 'S', messages: [{ role: 'user', text: 'z' }] }, () => {});
+  assert.equal(seen[0], 'gemini-3.7-flash');
 });

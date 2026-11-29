@@ -257,7 +257,12 @@ class Session {
     const parser = new ObjectStream();
     let count = 0, raw = '';
     try {
-      const info = await router.stream({ system: systemPrompt({ mode: this.l.mode, lang: s.lang, about: s.about }), messages }, (txt) => {
+      const onSwitch = () => {
+        if ($('thinking').hidden) return;
+        showThinking(true);
+        $('thinkText').textContent = 'Dieses Modell ist gerade ausgelastet, ich nehme ein anderes …';
+      };
+      const info = await router.stream({ system: systemPrompt({ mode: this.l.mode, lang: s.lang, about: s.about }), messages, onSwitch }, (txt) => {
         raw += txt;
         for (const obj of parser.push(txt)) {
           const ev = toEvent(obj);
@@ -432,6 +437,10 @@ class Session {
           s.groqKey ? [['Nochmal versuchen', retry]] : [['Groq eintragen', () => openSettings()], ['Nochmal versuchen', retry]]);
         break;
       }
+      case 'busy':
+        addSys(`Gemini ist gerade überlastet (bei Google ist viel los). Meist geht es nach ein paar Minuten wieder.${s.groqKey ? '' : ' Mit einem Groq-Schlüssel als Reserve geht es oft sofort weiter.'}`,
+          s.groqKey ? [['Nochmal versuchen', retry]] : [['Groq eintragen', () => openSettings()], ['Nochmal versuchen', retry]]);
+        break;
       case 'rate': {
         const sec = Math.max(5, Math.min(120, e.retryAfter || 60));
         addSys(`Gerade zu viele Anfragen auf einmal. In etwa ${sec} Sekunden geht es wieder.`, [['Nochmal versuchen', retry]]);

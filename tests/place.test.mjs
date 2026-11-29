@@ -169,3 +169,18 @@ test('planStep: Schritt auf neuer Seite rückt nach oben', () => {
   assert.ok(r.els[0].y <= 60, String(r.els[0].y));
   assert.equal(r.els[1].p[1], 520 - (380 - r.els[0].y));
 });
+
+test('planStep: Tabelle findet freien Platz weiter unten auf derselben Seite statt neuer Seite', () => {
+  // oben eine Skizze mit Beschriftungen, unten frei
+  const page = [
+    N({ k: 'text', x: 40, y: 50, s: 'Die Muskelpumpe', size: 36 }),
+    N({ k: 'curve', p: [[180, 110], [170, 250], [180, 420]] }),
+    N({ k: 'curve', p: [[280, 110], [290, 250], [280, 420]] }),
+    N({ k: 'label', x: 420, y: 200, s: 'Venenklappe (offen)', to: [240, 210] }),
+    N({ k: 'label', x: 420, y: 330, s: 'Venenklappe (zu)', to: [240, 345] }),
+  ];
+  const table = N({ k: 'table', x: 40, y: 150, cols: ['Aktivität', 'Wirkung'], rows: [['Gehen', 'Pumpe aktiv'], ['Stehen', 'Stauung']], cw: [280, 360] });
+  const r = planStep([table], page);
+  assert.equal(r.newPage, false);
+  assert.ok(r.els[0].y > 420, String(r.els[0].y));
+});

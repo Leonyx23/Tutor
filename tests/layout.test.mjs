@@ -64,3 +64,10 @@ test('describeBoard nennt ids, Art, Text und Fläche', () => {
   const d = describeBoard([{ id: 'e1', k: 'text', x: 40, y: 60, s: 'Herz', size: 28 }]);
   assert.match(d, /e1/); assert.match(d, /text/); assert.match(d, /Herz/);
 });
+
+test('normalizeElement macht aus -> und => echte Pfeile', () => {
+  const el = normalizeElement({ k: 'text', x: 10, y: 40, s: 'Pumpe aktiv -> Rückfluss hoch, A => B, C <- D' }, () => 'p');
+  assert.equal(el.s, 'Pumpe aktiv → Rückfluss hoch, A ⇒ B, C ← D');
+  const t = normalizeElement({ k: 'table', x: 10, y: 40, cols: ['a->b'], rows: [['x -> y']] }, () => 't');
+  assert.deepEqual([t.cols[0], t.rows[0][0]], ['a→b', 'x → y']);
+});

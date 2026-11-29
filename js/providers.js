@@ -86,9 +86,15 @@ async function readSSE(res, onData, signal) {
   const reader = res.body.getReader();
   const dec = new TextDecoder();
   let buf = '';
+  // Abbruch muss auch ein hängendes read() beenden
+  const stop = signal && new Promise((_, rej) => {
+    const fire = () => { try { reader.cancel(); } catch { /* egal */ } rej(new TutorError('aborted', 'Abgebrochen')); };
+    if (signal.aborted) fire(); else signal.addEventListener('abort', fire, { once: true });
+  });
+  if (stop) stop.catch(() => {});
   for (;;) {
-    if (signal?.aborted) { try { reader.cancel(); } catch { /* egal */ } throw new TutorError('aborted', 'Abgebrochen'); }
-    const { value, done } = await reader.read();
+    const { value, done } = await (stop ? Promise.race([reader.read(), stop]) : reader.read());
+    if (signal?.aborted) throw new TutorError('aborted', 'Abgebrochen');
     if (done) break;
     buf += dec.decode(value, { stream: true });
     let nl;
@@ -160,21 +166,38 @@ export async function geminiUpload({ key, blob, mime, name, fetch = (...a) => gl
 
 // ---------- Router ----------
 export class Router {
-  constructor({ keys = {}, fetch, store, now } = {}) {
+  constructor({ keys = {}, fetch, store, now, firstTokenMs = 25000 } = {}) {
     this.keys = keys;
+    this.firstTokenMs = firstTokenMs; // so lange darf ein Modell bis zur ersten Antwort brauchen
     this.fetch = fetch || ((...a) => globalThis.fetch(...a));
     this.store = store || { get() {}, set() {} };
     this.now = now || (() => new Date());
   }
 
-  blocked(model) {
-    const b = this.store.get('block') || {};
-    return b[model] && new Date(b[model]) > this.now();
+  // Gesperrte Modelle: { modell: { u: bis, w: Grund (day|minute|tokens|busy|gone) } }
+  blockInfo(model) {
+    const v = (this.store.get('block') || {})[model];
+    if (!v) return null;
+    const info = typeof v === 'string' ? { u: v, w: 'day' } : v;
+    return new Date(info.u) > this.now() ? info : null;
   }
-  block(model, until) {
+  blocked(model) { return !!this.blockInfo(model); }
+  block(model, until, why) {
     const b = { ...(this.store.get('block') || {}) };
-    b[model] = until.toISOString();
+    b[model] = { u: until.toISOString(), w: why };
     this.store.set('block', b);
+  }
+
+  // Zeitgrenze bis zur ersten Antwort; Abbruch von außen wird durchgereicht
+  watch(outer, ms) {
+    const ctrl = new AbortController();
+    const w = { signal: ctrl.signal, timedOut: false };
+    const onOuter = () => ctrl.abort();
+    if (outer) { if (outer.aborted) ctrl.abort(); else outer.addEventListener('abort', onOuter, { once: true }); }
+    let timer = setTimeout(() => { w.timedOut = true; ctrl.abort(); }, ms);
+    w.alive = () => { clearTimeout(timer); timer = null; };
+    w.done = () => { clearTimeout(timer); if (outer) outer.removeEventListener('abort', onOuter); };
+    return w;
   }
 
   async models(provider) {
@@ -203,6 +226,7 @@ export class Router {
     const order = ['gemini', 'groq'].filter((p) => this.keys[p]);
     if (!order.length) throw new TutorError('no_key', 'Kein Schlüssel eingetragen');
     const errors = [];
+    let tried = 0;
     for (const provider of order) {
       if (provider === 'groq' && binary) { errors.push(new TutorError('needs_gemini', 'Fotos und PDFs kann nur Gemini lesen')); continue; }
       let list;
@@ -210,25 +234,35 @@ export class Router {
         if (e.code === 'aborted' || e.name === 'AbortError') throw e;
         errors.push(e); continue;
       }
+      // Das Modell, das zuletzt zuverlässig geantwortet hat, 3 Stunden lang zuerst nehmen
+      const good = this.store.get(provider + '.good');
+      if (good && this.now() - new Date(good.at) < 3 * 3600000 && list.includes(good.model)) list = [good.model, ...list.filter((m) => m !== good.model)];
       for (const model of list) {
-        if (this.blocked(model)) {
-          const until = new Date((this.store.get('block') || {})[model]);
-          const wait = Math.ceil((until - this.now()) / 1000);
-          errors.push(new TutorError('quota', 'Gesperrt', { provider, model, quotaKind: wait > 3600 ? 'day' : 'minute', retryAfter: wait }));
+        const bi = this.blockInfo(model);
+        if (bi) {
+          const wait = Math.ceil((new Date(bi.u) - this.now()) / 1000);
+          errors.push(bi.w === 'busy' || bi.w === 'gone'
+            ? new TutorError('overloaded', 'Übersprungen', { provider, model })
+            : new TutorError('quota', 'Gesperrt', { provider, model, quotaKind: bi.w, retryAfter: wait }));
           continue;
         }
+        if (tried++ > 0 && opts.onSwitch) opts.onSwitch(provider, model);
         try {
           await (provider === 'gemini' ? this.gemini(model, opts, onText, signal) : this.groq(model, opts, onText, signal));
+          this.store.set(provider + '.good', { model, at: this.now().toISOString() });
           return { provider, model };
         } catch (e) {
           if (e.code === 'aborted' || e.name === 'AbortError' || e.partial || e.code === 'file_gone') throw e;
           e.provider = provider; e.model = model;
           errors.push(e);
+          const later = (sec) => new Date(+this.now() + sec * 1000);
           if (e.code === 'quota') {
-            const short = e.quotaKind !== 'day';
-            this.block(model, short ? new Date(+this.now() + (e.retryAfter || (e.quotaKind === 'unknown' ? 120 : 60)) * 1000) : nextReset(this.now()));
+            if (e.quotaKind === 'day') this.block(model, nextReset(this.now()), 'day');
+            else this.block(model, later(e.retryAfter || (e.quotaKind === 'unknown' ? 120 : 60)), e.quotaKind === 'tokens' ? 'tokens' : 'minute');
           }
-          else if (e.code === 'unavailable') this.block(model, new Date(+this.now() + DAY));
+          else if (e.code === 'overloaded') this.block(model, later(5 * 60), 'busy');
+          else if (e.code === 'slow') this.block(model, later(15 * 60), 'busy');
+          else if (e.code === 'unavailable') this.block(model, later(24 * 3600), 'gone');
           else if (e.code === 'bad_key') break;
         }
       }
@@ -236,6 +270,10 @@ export class Router {
     const pick = (c) => errors.find((e) => e.code === c);
     const hard = pick('bad_key') || pick('needs_gemini');
     if (hard) throw hard;
+    const BUSY = new Set(['overloaded', 'slow']);
+    if (errors.length && errors.every((e) => e.code === 'quota' || BUSY.has(e.code)) && errors.some((e) => BUSY.has(e.code))) {
+      throw new TutorError('busy', 'Gemini ist gerade überlastet');
+    }
     if (errors.length && errors.every((e) => e.code === 'quota')) {
       if (errors.some((e) => e.quotaKind === 'tokens')) throw new TutorError('tokens', 'Zu viel Text pro Minute für die kostenlose Stufe', { retryAfter: 60 });
       if (errors.every((e) => e.quotaKind === 'day')) throw new TutorError('quota', 'Alle kostenlosen Kontingente sind für heute verbraucht', { resetAt: nextReset(this.now()) });
@@ -255,14 +293,26 @@ export class Router {
     const gen = { temperature, maxOutputTokens: maxTokens };
     if (!noThink) gen.thinkingConfig = { thinkingLevel: 'low' };
     const body = { systemInstruction: { parts: [{ text: system }] }, contents, generationConfig: gen };
+    const files = messages.some((m) => (m.files || []).some((f) => f.uri || f.data));
+    const w = this.watch(signal, this.firstTokenMs * (files ? 2 : 1));
+    try {
+      return await this.geminiRun(model, body, { system, messages, maxTokens, temperature, noThink }, onText, w);
+    } catch (e) {
+      if (w.timedOut) throw new TutorError('slow', 'Keine Antwort in der Zeit');
+      throw e;
+    } finally { w.done(); }
+  }
+
+  async geminiRun(model, body, { system, messages, maxTokens, temperature, noThink }, onText, w) {
     const res = await this.fetch(`${GEMINI}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, {
-      method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': this.keys.gemini }, body: JSON.stringify(body), signal,
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': this.keys.gemini }, body: JSON.stringify(body), signal: w.signal,
     });
     if (!res.ok) {
       const info = await readError(res);
       if (!noThink && res.status === 400 && /think/i.test(info.msg)) {
         this.store.set('nothink.' + model, true);
-        return this.gemini(model, { system, messages, maxTokens, temperature }, onText, signal);
+        delete body.generationConfig.thinkingConfig;
+        return this.geminiRun(model, body, { system, messages, maxTokens, temperature, noThink: true }, onText, w);
       }
       const code = classify(info);
       throw code === 'quota' ? quotaError(info) : new TutorError(code, info.msg);
@@ -274,9 +324,10 @@ export class Router {
       if (obj.promptFeedback?.blockReason && !cand) throw new TutorError('blocked', 'Die Anfrage wurde abgelehnt', { partial: got });
       for (const p of cand?.content?.parts || []) {
         if (p.thought || typeof p.text !== 'string' || !p.text) continue;
+        if (!got) w.alive();
         got = true; onText(p.text);
       }
-    }, signal).catch((e) => { if (got && !e.partial && e.code !== 'aborted') e.partial = true; throw e; });
+    }, w.signal).catch((e) => { if (got && !e.partial && e.code !== 'aborted') e.partial = true; throw e; });
     if (!got) throw new TutorError('empty', 'Leere Antwort');
   }
 
@@ -287,14 +338,25 @@ export class Router {
       messages: [{ role: 'system', content: system }, ...messages.map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.text || ' ' }))],
     };
     if (/gpt-oss/.test(model) && !noReason) body.reasoning_effort = 'low';
+    const w = this.watch(signal, this.firstTokenMs);
+    try {
+      return await this.groqRun(model, body, { system, messages, maxTokens, temperature }, onText, w);
+    } catch (e) {
+      if (w.timedOut) throw new TutorError('slow', 'Keine Antwort in der Zeit');
+      throw e;
+    } finally { w.done(); }
+  }
+
+  async groqRun(model, body, { system, messages, maxTokens, temperature }, onText, w) {
     const res = await this.fetch(`${GROQ}/chat/completions`, {
-      method: 'POST', headers: { 'content-type': 'application/json', Authorization: 'Bearer ' + this.keys.groq }, body: JSON.stringify(body), signal,
+      method: 'POST', headers: { 'content-type': 'application/json', Authorization: 'Bearer ' + this.keys.groq }, body: JSON.stringify(body), signal: w.signal,
     });
     if (!res.ok) {
       const info = await readError(res);
       if (body.reasoning_effort && res.status === 400 && /reason/i.test(info.msg)) {
         this.store.set('noreason.' + model, true);
-        return this.groq(model, { system, messages, maxTokens, temperature }, onText, signal);
+        delete body.reasoning_effort;
+        return this.groqRun(model, body, { system, messages, maxTokens, temperature }, onText, w);
       }
       const ra = parseInt(res.headers.get('retry-after') || '', 10);
       const code = classify(info);
@@ -305,8 +367,8 @@ export class Router {
     await readSSE(res, (obj) => {
       if (obj.error) throw new TutorError(classify({ status: 0, apiStatus: obj.error.type, msg: obj.error.message }), obj.error.message, { partial: got });
       const t = obj.choices && obj.choices[0]?.delta?.content;
-      if (t) { got = true; onText(t); }
-    }, signal).catch((e) => { if (got && !e.partial && e.code !== 'aborted') e.partial = true; throw e; });
+      if (t) { if (!got) w.alive(); got = true; onText(t); }
+    }, w.signal).catch((e) => { if (got && !e.partial && e.code !== 'aborted') e.partial = true; throw e; });
     if (!got) throw new TutorError('empty', 'Leere Antwort');
   }
 }

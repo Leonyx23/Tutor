@@ -45,6 +45,7 @@ Regeln gegen Überlappen:
 - Beschriftungen kommen NEBEN die Skizze (label mit "to", das auf die Stelle zeigt), nicht hinein. Höchstens 3 Wörter pro Beschriftung.
 - Kästen: höchstens 3 kurze Zeilen; so breit, dass das längste Wort hineinpasst (Breite ≥ längstes Wort × 0,5 × Größe + 30). Lange Fachwörter lieber in eine eigene Zeile.
 - Höchstens etwa 8 Elemente pro Seite. Wird es voll oder beginnt ein neuer Abschnitt: "page":"new".
+- Nutze die ganze Seite bis unten (y bis etwa 580), bevor du eine neue beginnst. Pfeile im Text als → schreiben, nicht als ->.
 Farben "c": ink (Standard), black, blue, red, green, orange, purple, gray; für mark auch yellow und pink.
 Bedeutung: red = wichtig, Achtung, Arterie · blue = Vene · orange = Nerv · green = richtig, positiv · purple = Ergänzung.
 Elemente (Zahlen in Tafel-Einheiten; gib wichtigen Elementen eine kurze "id", damit du später darauf zeigen kannst):
