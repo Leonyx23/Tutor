@@ -40,7 +40,7 @@ export class Speaker {
   }
 
   // Liefert ein Versprechen, das endet, wenn fertig gesprochen (oder gelesen) wurde.
-  speak(text, { onWord } = {}) {
+  speak(text) {
     const my = ++this.gen;
     const readMs = Math.max(900, String(text).length * 55 / this.rate);
     if (!text) return Promise.resolve();
@@ -61,7 +61,6 @@ export class Speaker {
         if (voice) u.voice = voice;
         u.onend = next;
         u.onerror = (e) => { if (e.error === 'interrupted' || e.error === 'canceled') done(); else next(); };
-        if (onWord) u.onboundary = onWord;
         synth.speak(u);
       };
       next();

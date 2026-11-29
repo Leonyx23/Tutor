@@ -1,6 +1,6 @@
 // Die Tafel: SVG 800 × 600, mehrere Seiten, Elemente werden "von Hand" gezeichnet.
-import { W, H, normalizeElement, bboxOf, textLines, describeBoard, CHAR, setMeasure, boxLines, tableLayout } from './layout.js';
-import { planStep, fitBox, fitTable, fitText } from './place.js';
+import { W, H, normalizeElement, bboxOf, textLines, describeBoard, setMeasure, boxLines, tableLayout } from './layout.js';
+import { planStep, fitBox, fitTable, fitText, labelLeader } from './place.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 const mk = (tag, attrs = {}, parent) => {
@@ -126,6 +126,7 @@ export class Board {
 
   reset() {
     finishAll();
+    this.gen = (this.gen || 0) + 1; // laufende Zeichnungen einer anderen Lektion brechen ab
     this.layer.replaceChildren();
     this.pages = [];
     this.cur = -1;
@@ -160,6 +161,8 @@ export class Board {
       if (i > 0) this.newPage();
       for (const el of els) this.render(el, false);
     });
+    // Zähler hinter die höchste vorhandene Nummer setzen, sonst bekommen neue Elemente alte Namen
+    for (const p of this.pages) for (const el of p.els) { const m = /^e(\d+)$/.exec(el.id); if (m) this.n = Math.max(this.n, +m[1]); }
     this.showPage(Math.max(0, this.pages.length - 1));
   }
 
@@ -169,11 +172,13 @@ export class Board {
   // plan: Text so anordnen, dass nichts übereinander oder über den Rand geschrieben wird (sonst nur einpassen).
   async draw(raw, { animate = true, plan = true } = {}) {
     this.skipping = false;
+    const myGen = this.gen;
     const els = [];
+    const erased = []; // Wegwischen gehört zum Schritt (für die Wiedergabe)
     for (const r of raw || []) {
       const el = normalizeElement(r, () => this.nextId());
       if (!el) continue;
-      if (el.k === 'erase') { this.erase(el.ids); continue; }
+      if (el.k === 'erase') { this.erase(el.ids); erased.push(el); continue; }
       const pg = this.page;
       // gleiche id auf dieser Seite oder in diesem Schritt: das ältere Element bekommt eine neue id
       if (pg.nodes.has(el.id)) {
@@ -195,8 +200,9 @@ export class Board {
     } else {
       list = els.map((e) => (e.k === 'box' ? fitBox(e) : e.k === 'table' ? fitTable(e) : e.k === 'text' || e.k === 'label' ? fitText(e) : e));
     }
-    const out = [];
+    const out = [...erased];
     for (let el of list) {
+      if (this.gen !== myGen) break;
       if (el.k === 'ring' || el.k === 'under') {
         el = this.resolveRef(el);
         if (!el) continue;
@@ -264,12 +270,11 @@ export class Board {
       case 'label': {
         const lines = textLines(el);
         lines.forEach((line, i) => text(el.x, el.y + i * el.size * 1.2, line, el.size, el.a));
-        if (el.to) {
-          const b = bboxOf({ ...el, k: 'text' });
-          const sx = Math.max(b.x, Math.min(el.to[0], b.x + b.w)), sy = el.to[1] < b.y ? b.y - 2 : el.to[1] > b.y + b.h ? b.y + b.h + 2 : b.y + b.h / 2;
-          const sx2 = el.to[0] < b.x ? b.x - 6 : el.to[0] > b.x + b.w ? b.x + b.w + 6 : sx;
-          stroke(wobble(sx2, sy, el.to[0], el.to[1], rnd, 0.6), 2);
-          stroke(ellipsePath(el.to[0], el.to[1], 2.6, 2.6, rnd, 0), 2.6);
+        const leader = labelLeader(el);
+        if (leader) {
+          const [[sx, sy], [tx, ty]] = leader;
+          stroke(wobble(sx, sy, tx, ty, rnd, 0.6), 2);
+          stroke(ellipsePath(tx, ty, 2.6, 2.6, rnd, 0), 2.6);
         }
         break;
       }
@@ -415,4 +420,3 @@ export class Board {
   }
 }
 
-export { finishAll, CHAR };

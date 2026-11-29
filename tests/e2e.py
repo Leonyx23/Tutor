@@ -52,7 +52,9 @@ time.sleep(0.8)
 BASE = f'http://127.0.0.1:{PORT}/'
 problems, log = [], []
 def check(cond, msg):
-    (log if cond else problems).append(('OK ' if cond else 'FEHLER ') + msg)
+    line = ('OK ' if cond else 'FEHLER ') + msg
+    (log if cond else problems).append(line)
+    if not cond: print(line, flush=True)
 
 calls = {"gemini_stream": 0, "groq_stream": 0}
 mode = {"quota": False}
@@ -63,7 +65,8 @@ def handle_gemini(route):
         return route.fulfill(status=200, content_type='application/json', body=json.dumps(GEMINI_MODELS))
     calls["gemini_stream"] += 1
     if mode["quota"]:
-        return route.fulfill(status=429, content_type='application/json', body=json.dumps({"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "Quota exceeded"}}))
+        return route.fulfill(status=429, content_type='application/json', body=json.dumps({"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "Quota exceeded",
+            "details": [{"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [{"quotaId": mode.get("quotaId", "GenerateRequestsPerDayPerProjectPerModel-FreeTier")}]}, {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "21s"}]}}))
     body = req.post_data or ''
     calls.setdefault("bodies", []).append(body)
     if 'PROSA' in body:
@@ -174,11 +177,29 @@ try:
         check(steps == 5, f'Unterbrechung: 4 Lektionsschritte + 1 Antwort ({steps})')
         check(page.inner_text('#pgInfo') == 'Seite 3 von 3', f'Unterbrechung: Antwort auf eigener Seite, Lektion danach weiter ({page.inner_text("#pgInfo")})')
         page.screenshot(path=f'{OUT}/interrupt.png')
+        page.goto(BASE + '#/'); page.wait_for_timeout(300)
+        page.fill('#q', 'Doppeltest'); page.dblclick('#start'); page.wait_for_timeout(1500)
+        n_dbl = page.evaluate("""new Promise(r => { const q = indexedDB.open('tutor'); q.onsuccess = () => { const t = q.result.transaction('lessons').objectStore('lessons').getAll(); t.onsuccess = () => r(t.result.filter(l => l.prompt === 'Doppeltest').length); }; })""")
+        check(n_dbl == 1, f'Doppeltippen startet nur eine Lektion ({n_dbl})')
+        # Lektion wechseln, während die alte noch läuft: alte Tafel darf nicht überschrieben werden
+        page.goto(BASE + '#/'); page.wait_for_timeout(300)
+        page.fill('#q', 'Muskelpumpe Wechseltest'); page.click('#start')
+        page.wait_for_selector('.msg.tutor', timeout=8000)
+        page.evaluate("location.hash = '#/'"); page.wait_for_timeout(100)
+        page.click('.mode[data-mode=homework]')
+        page.fill('#q', 'Berechne das HZV, Wechseltest'); page.click('#start')
+        page.wait_for_function("document.getElementById('r').placeholder === 'Deine Antwort …'", timeout=20000)
+        page.wait_for_timeout(1500)
+        boards = page.evaluate("""new Promise(r => { const q = indexedDB.open('tutor'); q.onsuccess = () => { const t = q.result.transaction('lessons').objectStore('lessons').getAll(); t.onsuccess = () => r(t.result.filter(l => /Wechseltest/.test(l.prompt)).map(l => ({ prompt: l.prompt, texts: (l.pages || []).flat().map(e => e.s || '').join(' ') }))); }; })""")
+        a = next(x for x in boards if 'Muskelpumpe' in x['prompt'])
+        bb = next(x for x in boards if 'HZV' in x['prompt'])
+        check('HZV' not in a['texts'] and 'Muskelpumpe' in a['texts'], f'Wechsel: alte Lektion behält ihre Tafel ({a["texts"][:60]})')
+        check('HZV' in bb['texts'], f'Wechsel: neue Lektion hat ihre Tafel ({bb["texts"][:60]})')
         # Hausaufgabe: Tutor wartet auf meine Antwort
         page.goto(BASE + '#/'); page.wait_for_timeout(400)
         page.click('.mode[data-mode=homework]')
         page.fill('#q', 'Berechne das HZV bei HF 70 und SV 80 ml'); page.click('#start')
-        page.wait_for_function("document.getElementById('r').placeholder === 'Deine Antwort …'", timeout=20000)
+        page.wait_for_function("(document.querySelector('.msg.me')||{}).textContent?.includes('HF 70 und SV') && document.querySelectorAll('.msg.tutor').length === 2 && document.getElementById('r').placeholder === 'Deine Antwort …'", timeout=20000)
         check(page.locator('.msg.tutor').count() == 2, 'Hausaufgabe: wartet nach der Frage')
         page.screenshot(path=f'{OUT}/homework-ask.png')
         page.fill('#r', 'multiplizieren'); page.press('#r', 'Enter')
@@ -238,6 +259,8 @@ try:
         page.fill('#r', 'Und die Diastole?'); page.press('#r', 'Enter')
         page.wait_for_function("document.querySelectorAll('.msg.tutor').length >= 6", timeout=20000)
         check(up["start"] == 2, f'Abgelaufene Datei aus dem Gerätespeicher neu hochgeladen ({up["start"]})')
+        page.evaluate("""(async () => { const s = window.__tutorSession(); const f = s.l.first.files[0]; delete f.uri; await Promise.all([s.prepareFiles(), s.prepareFiles()]); })()""")
+        check(up["start"] == 3, f'Zwei Anfragen gleichzeitig: Datei nur einmal hochgeladen ({up["start"]})')
         # Plan B: Upload-Adresse nicht lesbar -> kleine PDF direkt mitschicken
         up["expose"] = False
         page.goto(BASE + '#/'); page.wait_for_timeout(400)
@@ -247,6 +270,36 @@ try:
         page.wait_for_selector('.msg.tutor', timeout=30000)
         check('"inlineData":{"mimeType":"application/pdf"' in calls["bodies"][-1], 'Plan B: kleine PDF direkt in der Anfrage')
         check(not errs, f'Dateien: keine Seitenfehler {errs[:3]}')
+        ctx.close()
+
+        # Wiedergabe: Weggewischtes bleibt weg
+        ctx = b.new_context(viewport={'width': 600, 'height': 600})
+        page = ctx.new_page()
+        page.goto(BASE); page.wait_for_timeout(800)
+        res = page.evaluate("""async () => {
+          const { Board } = await import('./js/board.js');
+          const host = document.createElement('div'); document.body.appendChild(host);
+          const bd = new Board(host);
+          const s1 = await bd.draw([{ k: 'text', id: 'alt', x: 40, y: 80, s: 'Alt' }], { animate: false });
+          const s2 = await bd.draw([{ k: 'erase', ids: ['alt'] }, { k: 'text', x: 40, y: 160, s: 'Neu' }], { animate: false });
+          bd.reset();
+          await bd.draw(s1, { animate: false, plan: false });
+          await bd.draw(s2, { animate: false, plan: false });
+          return bd.page.els.map((e) => e.s);
+        }""")
+        check(res == ['Neu'], f'Wiedergabe ohne Weggewischtes ({res})')
+        ctx.close()
+
+        # Alte Datenbank (Version 2, ohne Übersicht): vorhandene Lektionen müssen nach dem Update weiter in der Liste stehen
+        ctx = b.new_context(viewport={'width': 390, 'height': 844})
+        page = ctx.new_page()
+        page.goto(BASE + 'manifest.webmanifest')
+        page.evaluate("""new Promise((res) => { const r = indexedDB.open('tutor', 2); r.onupgradeneeded = () => { const d = r.result; d.createObjectStore('lessons', { keyPath: 'id' }).createIndex('updated', 'updated'); d.createObjectStore('blobs'); };
+          r.onsuccess = () => { const t = r.result.transaction('lessons', 'readwrite'); t.objectStore('lessons').put({ id: 'alt1', title: 'Alte Lektion Plexus', mode: 'exam', updated: Date.now(), created: Date.now(), done: true, prompt: 'Plexus', first: { role: 'user', text: 'x', files: [] }, turns: [], script: [], pages: [[{ id: 'e1', k: 'text', c: 'ink', x: 40, y: 60, s: 'Plexus brachialis', size: 30, a: 'start' }]] }); t.oncomplete = () => { r.result.close(); res(); }; }; })""")
+        page.goto(BASE); page.wait_for_timeout(1200)
+        check('Alte Lektion Plexus' in page.inner_text('#recent'), f'Update: alte Lektion steht noch unter „Zuletzt“ ({page.inner_text("#recent")[:60]})')
+        page.locator('#recent .lesson-item').first.click(); page.wait_for_timeout(700)
+        check(page.locator('.page:not([hidden]) text').count() >= 1, 'Update: alte Lektion öffnet mit Tafel')
         ctx.close()
 
         # Fallback: Gemini erschöpft -> Groq
@@ -274,7 +327,21 @@ try:
         page.wait_for_selector('.msg.sys', timeout=8000)
         t = page.inner_text('.msg.sys')
         check('aufgebraucht' in t, f'Meldung bei erschöpftem Kontingent: {t[:90]}')
+        page.wait_for_timeout(800)
+        page.goto(BASE + '#/lektionen'); page.wait_for_timeout(600)
+        item = page.locator('#allList .lesson-item', has_text='Noch eine Frage').first.inner_text()
+        check('nicht fertig' in item, f'Gescheiterte Lektion gilt nicht als fertig ({item[:60]})')
         page.screenshot(path=f'{OUT}/desktop-quota.png')
+        # Nur Minutengrenze: keine Tagessperre, Meldung mit Wartezeit
+        mode["quotaId"] = "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"
+        page.evaluate("localStorage.removeItem('tutor.router')")
+        page.goto(BASE + '#/'); page.wait_for_timeout(400)
+        page.fill('#q', 'Minutentest'); page.click('#start')
+        page.wait_for_selector('.msg.sys', timeout=8000)
+        t = page.inner_text('.msg.sys')
+        check('Sekunden' in t and 'aufgebraucht' not in t, f'Meldung bei Minutengrenze: {t[:90]}')
+        blocks = page.evaluate("JSON.parse(localStorage.getItem('tutor.router')||'{}').block || {}")
+        check(all((__import__('datetime').datetime.fromisoformat(v.replace('Z','+00:00')).timestamp() - time.time()) < 120 for v in blocks.values()), f'Minutengrenze sperrt nur kurz ({blocks})')
         check(not errs, f'Desktop: keine Seitenfehler {errs[:3]}')
         ctx.close()
         b.close()

@@ -236,3 +236,66 @@ test('abgelaufene Datei: Fehler file_gone, ohne die anderen Modelle zu sperren',
   assert.equal(fetch.calls.filter((c) => /streamGenerateContent/.test(c.url)).length, 1);
   assert.deepEqual(store.get('block') || {}, {});
 });
+
+// ---- 429 genau unterscheiden: pro Minute, pro Tag, zu viele Tokens pro Minute ----
+const q429 = (quotaId, retry) => json(429, { error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'You exceeded your current quota.',
+  details: [{ '@type': 'type.googleapis.com/google.rpc.QuotaFailure', violations: [{ quotaId }] }, ...(retry ? [{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: retry }] : [])] } });
+
+test('429 pro Minute sperrt das Modell nur kurz (retryDelay), nicht bis morgen', async () => {
+  const store = memStore();
+  const now = new Date('2026-11-27T11:00:00Z');
+  let n = 0;
+  const fetch = mockFetch([
+    [/\/v1beta\/models\?/, () => json(200, GEMINI_LIST)],
+    [/streamGenerateContent/, () => (++n === 1 ? q429('GenerateRequestsPerMinutePerProjectPerModel-FreeTier', '37s') : sse([gem('ok')]))],
+  ]);
+  const r = new Router({ keys: { gemini: 'G' }, fetch, store, now: () => now });
+  await r.stream({ system: 'S', messages: [{ role: 'user', text: 'x' }] }, () => {});
+  const until = new Date(store.get('block')['gemini-3.7-flash']);
+  assert.ok(until - now <= 40000 && until - now >= 30000, until.toISOString());
+});
+
+test('429 pro Tag sperrt bis Mitternacht Pacific', async () => {
+  const store = memStore();
+  const now = new Date('2026-11-27T11:00:00Z');
+  let n = 0;
+  const fetch = mockFetch([
+    [/\/v1beta\/models\?/, () => json(200, GEMINI_LIST)],
+    [/streamGenerateContent/, () => (++n === 1 ? q429('GenerateRequestsPerDayPerProjectPerModel-FreeTier', '20s') : sse([gem('ok')]))],
+  ]);
+  const r = new Router({ keys: { gemini: 'G' }, fetch, store, now: () => now });
+  await r.stream({ system: 'S', messages: [{ role: 'user', text: 'x' }] }, () => {});
+  assert.equal(store.get('block')['gemini-3.7-flash'], '2026-11-28T08:00:00.000Z');
+});
+
+test('alle Modelle nur kurz gesperrt: Fehler rate mit Wartezeit statt „für heute aufgebraucht“', async () => {
+  const fetch = mockFetch([
+    [/\/v1beta\/models\?/, () => json(200, GEMINI_LIST)],
+    [/streamGenerateContent/, () => q429('GenerateRequestsPerMinutePerProjectPerModel-FreeTier', '12s')],
+  ]);
+  const r = new Router({ keys: { gemini: 'G' }, fetch, store: memStore() });
+  await assert.rejects(r.stream({ system: 'S', messages: [{ role: 'user', text: 'x' }] }, () => {}), (e) => e.code === 'rate' && e.retryAfter === 12);
+});
+
+test('zu viele Tokens pro Minute (große Datei): Fehler tokens', async () => {
+  const fetch = mockFetch([
+    [/\/v1beta\/models\?/, () => json(200, GEMINI_LIST)],
+    [/streamGenerateContent/, () => q429('GenerateContentInputTokensPerModelPerMinute-FreeTier', '50s')],
+  ]);
+  const r = new Router({ keys: { gemini: 'G' }, fetch, store: memStore() });
+  await assert.rejects(r.stream({ system: 'S', messages: [{ role: 'user', text: 'x' }] }, () => {}), (e) => e.code === 'tokens');
+});
+
+test('429 ohne Details: kurze Sperre, kein ganzer Tag', async () => {
+  const store = memStore();
+  const now = new Date('2026-11-27T11:00:00Z');
+  let n = 0;
+  const fetch = mockFetch([
+    [/\/v1beta\/models\?/, () => json(200, GEMINI_LIST)],
+    [/streamGenerateContent/, () => (++n === 1 ? json(429, { error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'Resource has been exhausted (e.g. check quota).' } }) : sse([gem('ok')]))],
+  ]);
+  const r = new Router({ keys: { gemini: 'G' }, fetch, store, now: () => now });
+  await r.stream({ system: 'S', messages: [{ role: 'user', text: 'x' }] }, () => {});
+  const until = new Date(store.get('block')['gemini-3.7-flash']);
+  assert.ok(until - now <= 5 * 60000, until.toISOString());
+});

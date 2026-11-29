@@ -109,7 +109,8 @@ function catmullPts(pts, closed, out) {
     }
   }
 }
-function labelLeader(el) {
+// Hinweislinie einer Beschriftung: vom Textrand zum Zielpunkt (gleich fürs Zeichnen und Prüfen)
+export function labelLeader(el) {
   if (!el.to) return null;
   const b = textBox(el);
   const sx = el.to[0] < b.x ? b.x - 6 : el.to[0] > b.x + b.w ? b.x + b.w + 6 : clamp(el.to[0], b.x, b.x + b.w);

@@ -71,7 +71,7 @@ test('condense fasst eine Tutor-Antwort auf das Gesagte zusammen', () => {
 
 test('compose packt Anfrage, bisherigen Verlauf und Folgefrage in EINE Nachricht der Lernenden', () => {
   const first = firstMessage({ mode: 'topic', text: 'Herz', files: [{ name: 'a.png', mime: 'image/png', data: 'x' }] });
-  const msgs = compose(first, [{ who: 'tutor', text: 'Das Herz pumpt.' }, { who: 'me', text: 'Warum?' }], followUp({ kind: 'question', text: 'Wie schnell?' }));
+  const msgs = compose(first, [{ who: 'me', text: 'Warum?' }, { who: 'tutor', text: 'Das Herz pumpt.' }], followUp({ kind: 'question', text: 'Wie schnell?' }));
   assert.equal(msgs.length, 1);
   assert.equal(msgs[0].role, 'user');
   assert.equal(msgs[0].files.length, 1);
@@ -85,4 +85,10 @@ test('compose packt Anfrage, bisherigen Verlauf und Folgefrage in EINE Nachricht
 test('compose ohne Folgefrage gibt die erste Nachricht unverändert zurück', () => {
   const first = firstMessage({ mode: 'topic', text: 'Herz' });
   assert.deepEqual(compose(first, [], null), [first]);
+});
+
+test('compose schickt die eigene letzte Nachricht nicht doppelt (steht schon in der Folgefrage)', () => {
+  const first = firstMessage({ mode: 'topic', text: 'Herz' });
+  const t = compose(first, [{ who: 'tutor', text: 'Das Herz pumpt.' }, { who: 'me', text: 'Wie schnell?' }], followUp({ kind: 'question', text: 'Wie schnell?' }))[0].text;
+  assert.equal(t.split('Wie schnell?').length - 1, 1);
 });

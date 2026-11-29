@@ -165,7 +165,9 @@ export function condense(events) {
 // bisheriger Verlauf als Text, dann die Folgefrage. So bleibt das JSON-Format stabil.
 export function compose(first, turns, follow) {
   if (!follow) return [first];
-  const verlauf = turns.filter((t) => t.text).map((t) => `${t.who === 'me' ? 'Ich' : 'Tutor'}: ${t.text}`).join('\n');
+  // die eigene letzte Nachricht steht schon in der Folgefrage
+  const list = turns.length && turns[turns.length - 1].who === 'me' ? turns.slice(0, -1) : turns;
+  const verlauf = list.filter((t) => t.text).map((t) => `${t.who === 'me' ? 'Ich' : 'Tutor'}: ${t.text}`).join('\n');
   const text = `${first.text}\n\n=== BISHERIGER VERLAUF DIESER LEKTION ===\n${verlauf || '(noch nichts)'}\n=== ENDE VERLAUF ===\n\n${follow.text}`;
   return [{ role: 'user', text, files: first.files || [] }];
 }

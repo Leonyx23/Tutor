@@ -56,7 +56,20 @@ async function readError(res) {
   try { body = await res.json(); } catch { /* leer */ }
   const e = body.error || body;
   const msg = String(e.message || e.status || res.statusText || '');
-  return { status: res.status, apiStatus: String(e.status || e.code || ''), msg };
+  return { status: res.status, apiStatus: String(e.status || e.code || ''), msg, details: JSON.stringify(e.details || '') };
+}
+
+// Welche Grenze bei 429 gemeint ist: pro Tag, pro Minute oder Tokens pro Minute (große Dateien)
+function quotaInfo({ msg = '', details = '' }) {
+  const all = msg + ' ' + details;
+  const kind = /InputTokens|TokensPer|token_count/i.test(all) ? 'tokens' : /PerDay|per day/i.test(all) ? 'day' : /PerMinute|per minute/i.test(all) ? 'minute' : 'unknown';
+  const m = /retryDelay"?\s*:\s*"(\d+(?:\.\d+)?)s|retry in (\d+(?:\.\d+)?)\s*s/i.exec(all);
+  const retryAfter = m ? Math.ceil(parseFloat(m[1] || m[2])) : undefined;
+  return { kind, retryAfter };
+}
+function quotaError(info, extra = {}) {
+  const q = quotaInfo(info);
+  return new TutorError('quota', info.msg, { quotaKind: q.kind, retryAfter: extra.retryAfter ?? q.retryAfter });
 }
 function classify({ status, apiStatus, msg }) {
   if (/files\/[\w-]+|\bFile\b/.test(msg) && /not exist|permission|expired|not found|no longer|access/i.test(msg)) return 'file_gone';
@@ -163,7 +176,6 @@ export class Router {
     b[model] = until.toISOString();
     this.store.set('block', b);
   }
-  unblockAll() { this.store.set('block', {}); }
 
   async models(provider) {
     const key = this.keys[provider];
@@ -199,7 +211,12 @@ export class Router {
         errors.push(e); continue;
       }
       for (const model of list) {
-        if (this.blocked(model)) { errors.push(new TutorError('quota', 'Tageslimit erreicht', { provider, model })); continue; }
+        if (this.blocked(model)) {
+          const until = new Date((this.store.get('block') || {})[model]);
+          const wait = Math.ceil((until - this.now()) / 1000);
+          errors.push(new TutorError('quota', 'Gesperrt', { provider, model, quotaKind: wait > 3600 ? 'day' : 'minute', retryAfter: wait }));
+          continue;
+        }
         try {
           await (provider === 'gemini' ? this.gemini(model, opts, onText, signal) : this.groq(model, opts, onText, signal));
           return { provider, model };
@@ -207,16 +224,25 @@ export class Router {
           if (e.code === 'aborted' || e.name === 'AbortError' || e.partial || e.code === 'file_gone') throw e;
           e.provider = provider; e.model = model;
           errors.push(e);
-          if (e.code === 'quota') this.block(model, provider === 'gemini' ? nextReset(this.now()) : new Date(+this.now() + (e.retryAfter || 60) * 1000));
+          if (e.code === 'quota') {
+            const short = e.quotaKind !== 'day';
+            this.block(model, short ? new Date(+this.now() + (e.retryAfter || (e.quotaKind === 'unknown' ? 120 : 60)) * 1000) : nextReset(this.now()));
+          }
           else if (e.code === 'unavailable') this.block(model, new Date(+this.now() + DAY));
           else if (e.code === 'bad_key') break;
         }
       }
     }
     const pick = (c) => errors.find((e) => e.code === c);
-    throw pick('bad_key') || pick('needs_gemini') || (errors.every((e) => e.code === 'quota') && errors.length
-      ? new TutorError('quota', 'Alle kostenlosen Kontingente sind für heute verbraucht', { resetAt: nextReset(this.now()) })
-      : errors[errors.length - 1] || new TutorError('api_error', 'Kein Modell verfügbar'));
+    const hard = pick('bad_key') || pick('needs_gemini');
+    if (hard) throw hard;
+    if (errors.length && errors.every((e) => e.code === 'quota')) {
+      if (errors.some((e) => e.quotaKind === 'tokens')) throw new TutorError('tokens', 'Zu viel Text pro Minute für die kostenlose Stufe', { retryAfter: 60 });
+      if (errors.every((e) => e.quotaKind === 'day')) throw new TutorError('quota', 'Alle kostenlosen Kontingente sind für heute verbraucht', { resetAt: nextReset(this.now()) });
+      const waits = errors.filter((e) => e.quotaKind !== 'day').map((e) => e.retryAfter || 60);
+      throw new TutorError('rate', 'Gerade zu viele Anfragen', { retryAfter: Math.min(...waits) });
+    }
+    throw errors[errors.length - 1] || new TutorError('api_error', 'Kein Modell verfügbar');
   }
 
   async gemini(model, { system, messages, maxTokens = 16384, temperature = 0.7 }, onText, signal) {
@@ -238,7 +264,8 @@ export class Router {
         this.store.set('nothink.' + model, true);
         return this.gemini(model, { system, messages, maxTokens, temperature }, onText, signal);
       }
-      throw new TutorError(classify(info), info.msg);
+      const code = classify(info);
+      throw code === 'quota' ? quotaError(info) : new TutorError(code, info.msg);
     }
     let got = false;
     await readSSE(res, (obj) => {
@@ -270,7 +297,9 @@ export class Router {
         return this.groq(model, { system, messages, maxTokens, temperature }, onText, signal);
       }
       const ra = parseInt(res.headers.get('retry-after') || '', 10);
-      throw new TutorError(classify(info), info.msg, { retryAfter: Number.isFinite(ra) ? ra : undefined });
+      const code = classify(info);
+      const retryAfter = Number.isFinite(ra) ? ra : undefined;
+      throw code === 'quota' ? quotaError(info, { retryAfter }) : new TutorError(code, info.msg, { retryAfter });
     }
     let got = false;
     await readSSE(res, (obj) => {

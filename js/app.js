@@ -30,7 +30,7 @@ const EXAMPLES = {
 
 const speaker = new Speaker();
 const listener = new Listener();
-const S = { mode: 'topic', files: [], session: null, view: 'home', pendingStart: false };
+const S = { mode: 'topic', files: [], session: null, pendingStart: false, starting: false };
 
 // ---------------- Einstellungen anwenden ----------------
 function applySettings() {
@@ -173,6 +173,9 @@ class Session {
     this.wakeFn = null;
     this.afterShown = false;
     this.blobCache = new Map();
+    this.uploads = new Map(); // laufende Uploads je Datei, damit nichts doppelt hochgeladen wird
+    this.dead = false;        // gelöscht: nie wieder speichern
+    this.mainFailed = false;
   }
 
   // Große Dateien zu Google hochladen (beim ersten Mal und wenn sie nach 48 Stunden abgelaufen sind)
@@ -183,27 +186,36 @@ class Session {
     if (!todo.length) return;
     if (!s.geminiKey) throw new TutorError('needs_gemini', 'Für Fotos und PDFs braucht es Gemini');
     for (const f of todo) {
-      const blob = this.blobCache.get(f.id) || await blobs.get(f.id).catch(() => null);
-      if (!blob) { f.gone = true; addSys(`${f.name} ist auf diesem Gerät nicht mehr gespeichert. Ich antworte ohne die Datei.`); continue; }
-      const li = h('li', 'msg sys progress');
-      const p = h('p', '', `Lade ${f.name} hoch …`);
-      const bar = h('div', 'bar'); const fill = h('span'); bar.appendChild(fill);
-      li.append(p, bar); addItem(li);
-      try {
-        const up = await geminiUpload({
-          key: s.geminiKey, blob, mime: f.mime, name: f.name, signal,
-          onProgress: (q) => { p.textContent = `Lade ${f.name} hoch … ${Math.round(q * 100)} %`; fill.style.width = (q * 100).toFixed(1) + '%'; },
-        });
-        delete f.data;
-        Object.assign(f, up);
-      } catch (e) {
-        const inlineMax = (f.mime === 'application/pdf' ? 50 : 100) * 1024 * 1024 * 0.74;
-        if ((e.code === 'upload_blocked' || e.code === 'upload_failed') && blob.size <= inlineMax) {
-          f.data = await blobToB64(blob); // Plan B: direkt in der Anfrage mitschicken
-        } else throw e;
-      } finally { li.remove(); }
+      let job = this.uploads.get(f.id);
+      if (!job) {
+        job = this.uploadOne(f, s.geminiKey, signal).finally(() => this.uploads.delete(f.id));
+        this.uploads.set(f.id, job);
+      }
+      await job;
     }
     this.saveSoon();
+  }
+
+  async uploadOne(f, key, signal) {
+    const blob = this.blobCache.get(f.id) || await blobs.get(f.id).catch(() => null);
+    if (!blob) { f.gone = true; addSys(`${f.name} ist auf diesem Gerät nicht mehr gespeichert. Ich antworte ohne die Datei.`); return; }
+    const li = h('li', 'msg sys progress');
+    const p = h('p', '', `Lade ${f.name} hoch …`);
+    const bar = h('div', 'bar'); const fill = h('span'); bar.appendChild(fill);
+    li.append(p, bar); addItem(li);
+    try {
+      const up = await geminiUpload({
+        key, blob, mime: f.mime, name: f.name, signal,
+        onProgress: (q) => { p.textContent = `Lade ${f.name} hoch … ${Math.round(q * 100)} %`; fill.style.width = (q * 100).toFixed(1) + '%'; },
+      });
+      delete f.data;
+      Object.assign(f, up);
+    } catch (e) {
+      const inlineMax = (f.mime === 'application/pdf' ? 50 : 100) * 1024 * 1024 * 0.74;
+      if ((e.code === 'upload_blocked' || e.code === 'upload_failed') && blob.size <= inlineMax) {
+        f.data = await blobToB64(blob); // Plan B: direkt in der Anfrage mitschicken
+      } else throw e;
+    } finally { li.remove(); }
   }
 
   wake() { const f = this.wakeFn; this.wakeFn = null; if (f) f(); }
@@ -216,16 +228,19 @@ class Session {
   }
   saveNow() {
     clearTimeout(this.saveT);
+    if (this.dead) return Promise.resolve();
     const l = this.l;
     l.pending = this.main.filter((e) => !e.replay);
     l.waiting = this.waiting;
     l.mainPage = this.mainPage;
-    if (!this.replaying) l.pages = board.snapshot();
+    // Die Tafel gehört nur der Lektion, die gerade angezeigt wird
+    if (!this.replaying && S.session === this) l.pages = board.snapshot();
     return lessons.save(l).catch(() => toast('Speichern hat nicht geklappt'));
   }
 
-  async request(follow, target, retryOf) {
+  async request(follow, target) {
     const s = settings.get();
+    if (target === 'main') this.mainFailed = false;
     const router = new Router({ keys: { gemini: s.geminiKey, groq: s.groqKey }, store: routerStore });
     const ctrl = new AbortController();
     this.ctrls.add(ctrl);
@@ -382,15 +397,18 @@ class Session {
   finish() {
     showThinking(false);
     this.replaying = false;
-    setPlayBtn(true, 'Von vorn abspielen');
+    const played = this.l.script.length > 0;
+    setPlayBtn(true, played ? 'Von vorn abspielen' : 'Nichts zum Abspielen');
     this.ended = true;
-    if (!this.l.done) this.l.done = true;
+    // fertig nur, wenn wirklich etwas erklärt wurde und keine Antwort abgebrochen ist
+    this.l.done = played && !this.mainFailed;
     if (!this.afterShown && (this.l.notes || this.l.quiz)) { this.afterShown = true; renderAfter(this); }
     this.saveSoon();
   }
 
   fail(e, follow, target, count = 0) {
     showThinking(false);
+    if (target === 'main') this.mainFailed = true;
     const retry = () => this.request(follow, target);
     const s = settings.get();
     if (e.partial || (count > 0 && e.code !== 'quota')) {
@@ -414,6 +432,14 @@ class Session {
           s.groqKey ? [['Nochmal versuchen', retry]] : [['Groq eintragen', () => openSettings()], ['Nochmal versuchen', retry]]);
         break;
       }
+      case 'rate': {
+        const sec = Math.max(5, Math.min(120, e.retryAfter || 60));
+        addSys(`Gerade zu viele Anfragen auf einmal. In etwa ${sec} Sekunden geht es wieder.`, [['Nochmal versuchen', retry]]);
+        break;
+      }
+      case 'tokens':
+        addSys('Das ist zu viel Text auf einmal für die kostenlose Stufe von Gemini (Grenze pro Minute). Häng am besten nur das passende Kapitel an, oder versuch es in einer Minute nochmal.', [['Nochmal versuchen', retry]]);
+        break;
       case 'format': addSys('Die Antwort kam in einem Format, das ich nicht zeichnen kann.', [['Nochmal versuchen', retry]]); break;
       default: {
         const offline = e instanceof TypeError || !navigator.onLine;
@@ -438,7 +464,9 @@ class Session {
     this.run();
   }
 
-  stop() {
+  // save=false beim Löschen: danach wird nie wieder gespeichert
+  stop(save = true) {
+    if (save) this.saveNow(); else { this.dead = true; clearTimeout(this.saveT); }
     for (const c of this.ctrls) c.abort();
     speaker.stop(); board.skip();
   }
@@ -527,7 +555,6 @@ async function copyNotes(l) {
 
 // ---------------- Ansichten ----------------
 function show(view) {
-  S.view = view;
   for (const v of ['home', 'lesson', 'list']) $(v).hidden = v !== view;
   document.body.dataset.view = view;
   if (view !== 'lesson' && S.session) {
@@ -621,7 +648,9 @@ async function imageToB64(file) {
     const sc = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
     const c = document.createElement('canvas');
     c.width = Math.round(bmp.width * sc); c.height = Math.round(bmp.height * sc);
-    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); // JPEG kennt kein Durchsichtig
+    ctx.drawImage(bmp, 0, 0, c.width, c.height);
     const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.85));
     return { mime: 'image/jpeg', data: await blobToB64(blob) };
   } catch {
@@ -652,37 +681,46 @@ $('ask').onsubmit = (e) => { e.preventDefault(); startLesson(); };
 $('q').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); startLesson(); } });
 
 async function startLesson() {
+  if (S.starting) return;
   const text = $('q').value.trim();
   if (!text && !S.files.length) { toast('Schreib eine Frage oder häng eine Datei an.'); $('q').focus(); return; }
   const st = settings.get();
   if (!st.geminiKey && !st.groqKey) { S.pendingStart = true; openSetup(); return; }
   if (!st.geminiKey && S.files.some((f) => f.data || f.blob)) { toast('Für Fotos und PDFs brauchst du einen Gemini-Schlüssel.'); openSettings(); return; }
   speaker.unlock();
-  const big = S.files.filter((f) => f.blob);
-  const bin = S.files.filter((f) => f.data || f.blob);
-  const texts = S.files.filter((f) => f.text != null);
-  const first = firstMessage({ mode: S.mode, text, texts, files: bin.map(({ name, mime, data, id, size }) => (data ? { name, mime, data } : { name, mime, id, size })) });
-  const cache = new Map(big.map((f) => [f.id, f.blob]));
-  for (const f of big) {
-    try { await blobs.put(f.id, f.blob); }
-    catch { toast(`${f.name} passt nicht in den Gerätespeicher. Nach 2 Tagen müsstest du sie neu anhängen.`); }
+  S.starting = true;
+  const btn = $('start'); const label = btn.textContent;
+  btn.disabled = true; btn.textContent = 'Wird vorbereitet …';
+  const files = S.files;
+  try {
+    const big = files.filter((f) => f.blob);
+    const bin = files.filter((f) => f.data || f.blob);
+    const texts = files.filter((f) => f.text != null);
+    const first = firstMessage({ mode: S.mode, text, texts, files: bin.map(({ name, mime, data, id, size }) => (data ? { name, mime, data } : { name, mime, id, size })) });
+    const cache = new Map(big.map((f) => [f.id, f.blob]));
+    for (const f of big) {
+      try { await blobs.put(f.id, f.blob); }
+      catch { toast(`${f.name} passt nicht in den Gerätespeicher. Nach 2 Tagen müsstest du sie neu anhängen.`); }
+    }
+    const lesson = {
+      id: uid(), created: Date.now(), mode: S.mode,
+      title: text ? shortTitle(text) : 'Lektion zu ' + files[0].name,
+      prompt: text, fileNames: files.map((f) => f.name), first,
+      turns: [], script: [], pages: [], notes: null, quiz: null, quizState: {}, done: false, model: '',
+    };
+    await lessons.save(lesson).catch(() => {});
+    $('q').value = ''; S.files = []; renderFiles();
+    if (S.session) S.session.stop();
+    const sess = new Session(lesson);
+    sess.blobCache = cache;
+    S.session = sess;
+    openLesson(sess, { fresh: true });
+    history.pushState(null, '', '#/l/' + lesson.id);
+    sess.request(null, 'main');
+    sess.run();
+  } finally {
+    S.starting = false; btn.disabled = false; btn.textContent = label;
   }
-  const lesson = {
-    id: uid(), created: Date.now(), mode: S.mode,
-    title: text ? shortTitle(text) : 'Lektion zu ' + S.files[0].name,
-    prompt: text, fileNames: S.files.map((f) => f.name), first,
-    turns: [], script: [], pages: [], notes: null, quiz: null, quizState: {}, done: false, model: '',
-  };
-  await lessons.save(lesson).catch(() => {});
-  $('q').value = ''; S.files = []; renderFiles();
-  if (S.session) S.session.stop();
-  const sess = new Session(lesson);
-  sess.blobCache = cache;
-  S.session = sess;
-  openLesson(sess, { fresh: true });
-  history.pushState(null, '', '#/l/' + lesson.id);
-  sess.request(null, 'main');
-  sess.run();
 }
 
 // ---------------- Lektion: Bedienung ----------------
@@ -765,7 +803,7 @@ $('lMenu').addEventListener('close', async () => {
   else if (v === 'settings') openSettings();
   else if (v === 'delete') {
     if (!confirm('Diese Lektion löschen?')) return;
-    s.stop(); await removeLesson(s.l); S.session = null; location.hash = '#/'; toast('Lektion gelöscht');
+    s.stop(false); await removeLesson(s.l); S.session = null; location.hash = '#/'; toast('Lektion gelöscht');
   }
 });
 
@@ -788,8 +826,8 @@ function lessonItem(l, { del = false } = {}) {
     x.innerHTML = '<svg class="ic"><use href="#i-x"/></svg>';
     x.onclick = async () => {
       if (!confirm(`„${l.title}“ löschen?`)) return;
+      if (S.session?.l.id === l.id) { S.session.stop(false); S.session = null; }
       await removeLesson(await lessons.get(l.id).catch(() => l) || l);
-      if (S.session?.l.id === l.id) { S.session.stop(); S.session = null; }
       renderList();
     };
     li.appendChild(x);
@@ -875,7 +913,7 @@ $('testKeys').onclick = async () => {
 };
 $('wipe').onclick = async () => {
   if (!confirm('Wirklich alle Lektionen löschen? Das lässt sich nicht rückgängig machen.')) return;
-  if (S.session) { S.session.stop(); S.session = null; }
+  if (S.session) { S.session.stop(false); S.session = null; }
   await lessons.clear(); await blobs.clear().catch(() => {}); toast('Alle Lektionen gelöscht'); renderRecent();
 };
 

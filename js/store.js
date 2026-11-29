@@ -25,27 +25,38 @@ export const routerStore = {
 };
 
 // ---------- IndexedDB ----------
+// lessons: komplette Lektionen · meta: nur Titel/Art/Datum für Listen (schnell) · blobs: Originaldateien
 let dbp = null;
+const summary = (l) => ({ id: l.id, title: l.title, mode: l.mode, updated: l.updated, created: l.created, done: l.done, prompt: l.prompt });
 function db() {
   if (dbp) return dbp;
   dbp = new Promise((res, rej) => {
-    const r = indexedDB.open('tutor', 2);
-    r.onupgradeneeded = () => {
+    const r = indexedDB.open('tutor', 3);
+    r.onupgradeneeded = (ev) => {
       const d = r.result;
-      if (!d.objectStoreNames.contains('lessons')) d.createObjectStore('lessons', { keyPath: 'id' }).createIndex('updated', 'updated');
+      if (!d.objectStoreNames.contains('lessons')) d.createObjectStore('lessons', { keyPath: 'id' });
       if (!d.objectStoreNames.contains('blobs')) d.createObjectStore('blobs');
+      if (!d.objectStoreNames.contains('meta')) {
+        const meta = d.createObjectStore('meta', { keyPath: 'id' });
+        // vorhandene Lektionen einmalig in die Übersicht übernehmen
+        if (ev.oldVersion > 0) {
+          r.transaction.objectStore('lessons').openCursor().onsuccess = (e) => {
+            const c = e.target.result;
+            if (c) { meta.put(summary(c.value)); c.continue(); }
+          };
+        }
+      }
     };
     r.onsuccess = () => res(r.result);
     r.onerror = () => rej(r.error);
   });
   return dbp;
 }
-function tx(mode, fn, store = 'lessons') {
+function tx(stores, mode, fn) {
   return db().then((d) => new Promise((res, rej) => {
-    const t = d.transaction(store, mode);
-    const st = t.objectStore(store);
+    const t = d.transaction(stores, mode);
     let out;
-    Promise.resolve(fn(st)).then((v) => { out = v; });
+    Promise.resolve(fn(t)).then((v) => { out = v; }, () => {});
     t.oncomplete = () => res(out);
     t.onerror = () => rej(t.error);
     t.onabort = () => rej(t.error);
@@ -54,21 +65,24 @@ function tx(mode, fn, store = 'lessons') {
 const req = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 
 export const lessons = {
-  save(l) { l.updated = Date.now(); return tx('readwrite', (st) => req(st.put(structuredClone(l)))); },
-  get(id) { return tx('readonly', (st) => req(st.get(id))); },
-  async list() {
-    const all = await tx('readonly', (st) => req(st.getAll()));
-    return (all || []).map((l) => ({ id: l.id, title: l.title, mode: l.mode, updated: l.updated, created: l.created, done: l.done, prompt: l.prompt }))
-      .sort((a, b) => b.updated - a.updated);
+  save(l) {
+    l.updated = Date.now();
+    const copy = structuredClone(l);
+    return tx(['lessons', 'meta'], 'readwrite', (t) => { t.objectStore('lessons').put(copy); t.objectStore('meta').put(summary(copy)); });
   },
-  remove(id) { return tx('readwrite', (st) => req(st.delete(id))); },
-  clear() { return tx('readwrite', (st) => req(st.clear())); },
+  get(id) { return tx('lessons', 'readonly', (t) => req(t.objectStore('lessons').get(id))); },
+  async list() {
+    const all = await tx('meta', 'readonly', (t) => req(t.objectStore('meta').getAll()));
+    return (all || []).sort((a, b) => b.updated - a.updated);
+  },
+  remove(id) { return tx(['lessons', 'meta'], 'readwrite', (t) => { t.objectStore('lessons').delete(id); t.objectStore('meta').delete(id); }); },
+  clear() { return tx(['lessons', 'meta'], 'readwrite', (t) => { t.objectStore('lessons').clear(); t.objectStore('meta').clear(); }); },
 };
 
 // Originaldateien (z. B. große PDFs), damit sie nach Ablauf bei Google neu hochgeladen werden können
 export const blobs = {
-  put(id, blob) { return tx('readwrite', (st) => req(st.put(blob, id)), 'blobs'); },
-  get(id) { return tx('readonly', (st) => req(st.get(id)), 'blobs'); },
-  remove(ids) { return tx('readwrite', (st) => Promise.all([].concat(ids).map((id) => req(st.delete(id)))), 'blobs'); },
-  clear() { return tx('readwrite', (st) => req(st.clear()), 'blobs'); },
+  put(id, blob) { return tx('blobs', 'readwrite', (t) => req(t.objectStore('blobs').put(blob, id))); },
+  get(id) { return tx('blobs', 'readonly', (t) => req(t.objectStore('blobs').get(id))); },
+  remove(ids) { return tx('blobs', 'readwrite', (t) => { for (const id of [].concat(ids)) t.objectStore('blobs').delete(id); }); },
+  clear() { return tx('blobs', 'readwrite', (t) => { t.objectStore('blobs').clear(); }); },
 };
