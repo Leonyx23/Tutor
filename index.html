@@ -110,6 +110,10 @@
       </div>
 
       <div class="side">
+        <div class="tutor-head" id="tutorHead" hidden>
+          <div class="ava" id="ava"></div>
+          <p class="tutor-who"><b id="avaName"></b><span id="avaState"></span></p>
+        </div>
         <div class="chips quick" id="quick">
           <button type="button" class="chip" data-quick="retry">Anders erklären</button>
           <button type="button" class="chip" data-quick="example">Beispiel aus der Praxis</button>
@@ -167,6 +171,7 @@
       <label class="switch"><input id="sVoice" type="checkbox"> Vorlesen</label>
       <label class="field">Stimme <select id="sVoiceURI"><option value="">Automatisch</option></select></label>
       <div id="voiceBox" class="voicebox" hidden>
+        <div class="ava sm" id="avaSettings"></div>
         <p id="voiceState" class="hint" role="status"></p>
         <div id="voiceBar" class="bar" hidden><span></span></div>
         <button type="button" id="voiceLoad" class="secondary" hidden>Stimme laden</button>

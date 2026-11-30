@@ -36,6 +36,7 @@ Der Tutor kann sich irren – Wichtiges mit Skript oder Atlas prüfen.
 - `sw.js`, `manifest.webmanifest`, `icons/` – installierbare Web-App, offline nutzbar
 - `js/voice.js`, `js/tts-worker.js`, `tts/`, `voices/` – Vorlesen mit Piper: Engine (ONNX Runtime Web, espeak-ng) und zwei
   deutsche Stimmen; Herkunft und Lizenzen in `tts/LIZENZEN.md`
+- `avatars/`, `js/avatar.js` – gezeichnete Avatare zu Kerstin und Thorsten (eigene Zeichnungen), Mund und Augen bewegen sich beim Sprechen
 - `fonts/` – Schriften Shantell Sans und Atkinson Hyperlegible Next (SIL OFL 1.1, Lizenzen liegen bei), damit nichts von fremden Servern geladen wird
 
 ## Sicherheit

@@ -5,6 +5,7 @@ import { systemPrompt, toEvent, firstMessage, followUp, compose, LANGS, TEXT_MAX
 import { settings, routerStore, lessons, blobs } from './store.js';
 import { Speaker, Listener, voicesFor } from './speech.js';
 import { Piper, VOICES, isCached, anyCached, FIRST_MB, MORE_MB } from './voice.js';
+import { mount as mountAvatar, useSpeaker } from './avatar.js';
 
 const $ = (id) => document.getElementById(id);
 function h(tag, cls, text) {
@@ -32,6 +33,7 @@ const EXAMPLES = {
 
 const piper = new Piper();
 const speaker = new Speaker(piper);
+useSpeaker(speaker);
 const listener = new Listener();
 const S = { mode: 'topic', files: [], session: null, pendingStart: false, starting: false };
 
@@ -47,7 +49,20 @@ function applySettings() {
   $('tcLight').content = tc[s.theme] || tc.light; $('tcDark').content = tc[s.theme] || tc.dark;
   $('vRate').textContent = fmtX(s.rate); $('vSpeed').textContent = fmtX(s.speed);
   document.documentElement.lang = s.lang || 'de';
+  updateTutorHead();
 }
+
+// Kopf der Lektion: Avatar der gewählten natürlichen Stimme (nur wenn vorgelesen wird)
+let headVoice = null;
+function updateTutorHead() {
+  const s = settings.get();
+  const id = s.voice && s.voiceURI.startsWith('piper:') ? s.voiceURI.slice(6) : '';
+  if (id === headVoice) return;
+  headVoice = id;
+  $('avaName').textContent = id && VOICES[id] ? VOICES[id].name : '';
+  mountAvatar($('ava'), id, { face: true }).then((ok) => { if (headVoice === id) $('tutorHead').hidden = !ok; });
+}
+function tutorState(t) { $('avaState').textContent = t; }
 
 // ---------------- Tafel ----------------
 const board = new Board($('board'), { onChange: updatePager });
@@ -144,6 +159,7 @@ let thinkT = [];
 function showThinking(on) {
   thinkT.forEach(clearTimeout); thinkT = [];
   $('thinking').hidden = !on;
+  tutorState(on ? 'überlegt …' : '');
   if (on) {
     $('thinkText').textContent = 'Ich überlege …';
     thinkT.push(setTimeout(() => { $('thinkText').textContent = 'Ich plane das Tafelbild …'; }, 6000));
@@ -159,6 +175,7 @@ function setPlayBtn(paused, label) {
 }
 function setWaitingUI(on) {
   $('r').placeholder = on ? 'Deine Antwort …' : 'Dazwischenfragen …';
+  tutorState(on ? 'wartet auf deine Antwort' : '');
   $('reply').classList.toggle('waiting', on);
 }
 
@@ -349,12 +366,14 @@ class Session {
     this.lastSay = ev.say || this.lastSay;
     const li = ev.say ? addTutor(ev.say, board.cur) : null;
     if (li) li.classList.add('now');
+    if (ev.say) tutorState('erklärt …');
     const spoken = speaker.speak(ev.say);
     // erst die Sätze dieses Schritts, dann schon den nächsten Schritt vorrechnen (natürliche Stimme)
     const ahead = this.ins[0] || this.main[0];
     if (ahead) speaker.prefetch(ahead.say);
     const [, els] = await Promise.all([spoken, board.draw(ev.draw, { animate: !reduced, plan: !ev.replay })]);
     if (li) { li.classList.remove('now'); li.dataset.page = board.cur; }
+    if (ev.say) tutorState('');
     if (ev.src === 'main') this.mainPage = board.cur; else this.insPage = board.cur;
     if (!ev.replay) {
       this.l.script.push({ type: ev.type, say: ev.say, page: board.cur, els, src: ev.src });
@@ -906,6 +925,7 @@ async function updateVoiceBox() {
   if (!id) return;
   const v = VOICES[id] || { name: 'Stimme' };
   const st = $('voiceState'), bar = $('voiceBar'), btn = $('voiceLoad');
+  if ($('avaSettings').dataset.voice !== id) { $('avaSettings').dataset.voice = id; mountAvatar($('avaSettings'), id); }
   bar.hidden = true; btn.hidden = true;
   if (!piper.available) { st.textContent = 'Natürliche Stimmen gehen in diesem Browser nicht. Ich nehme die Gerätestimme.'; return; }
   if (voiceUI.loading === id) {

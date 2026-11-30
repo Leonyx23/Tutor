@@ -52,7 +52,7 @@ export function chunks(text) {
 }
 
 export class Speaker {
-  constructor(piper = null) { this.gen = 0; this.enabled = true; this.lang = 'de-DE'; this.rate = 1; this.voiceURI = ''; this.piper = piper; this.ctx = null; this.src = null; }
+  constructor(piper = null) { this.gen = 0; this.enabled = true; this.lang = 'de-DE'; this.rate = 1; this.voiceURI = ''; this.piper = piper; this.ctx = null; this.src = null; this.analyser = null; this.speaking = false; this.webTalking = false; }
   get available() { return !!synth && typeof SpeechSynthesisUtterance !== 'undefined'; }
 
   // Natürliche Stimme (Piper) nur, wenn sie gewählt und geladen ist und auf Deutsch gesprochen wird
@@ -67,6 +67,8 @@ export class Speaker {
     const AC = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext);
     if (!AC) return null;
     try { this.ctx = new AC(); } catch { return null; }
+    // Lautstärke mitlesen, damit der Avatar den Mund im Takt bewegt
+    try { this.analyser = this.ctx.createAnalyser(); this.analyser.fftSize = 512; this.analyser.connect(this.ctx.destination); this.buf = new Float32Array(this.analyser.fftSize); } catch { this.analyser = null; }
     // iOS: wie Musik abspielen, damit der Ton nicht am Lautlos-Schalter hängt
     try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { /* egal */ }
     return this.ctx;
@@ -116,13 +118,13 @@ export class Speaker {
     buf.copyToChannel(pcm, 0);
     const src = ctx.createBufferSource();
     src.buffer = buf;
-    src.connect(ctx.destination);
+    src.connect(this.analyser || ctx.destination);
     return new Promise((resolve) => {
-      const done = () => { clearTimeout(guard); if (this.src === src) { this.src = null; this.srcDone = null; } resolve(); };
+      const done = () => { clearTimeout(guard); if (this.src === src) { this.src = null; this.srcDone = null; this.speaking = false; } resolve(); };
       // Sicherheitsnetz, falls "ended" nie kommt (z. B. Audio auf iOS noch gesperrt)
       const guard = setTimeout(done, (pcm.length / sampleRate) * 1000 + 1500);
       src.onended = done;
-      this.src = src; this.srcDone = done;
+      this.src = src; this.srcDone = done; this.speaking = true;
       try { src.start(); } catch { done(); }
     });
   }
@@ -132,7 +134,7 @@ export class Speaker {
     const voice = bestVoice(this.lang, this.piperVoice ? '' : this.voiceURI);
     return new Promise((resolve) => {
       let i = 0, settled = false;
-      const done = () => { if (!settled) { settled = true; clearTimeout(guard); resolve(); } };
+      const done = () => { if (!settled) { settled = true; clearTimeout(guard); this.speaking = false; this.webTalking = false; resolve(); } };
       // Sicherheitsnetz, falls onend nie kommt
       const guard = setTimeout(done, readMs * 2.2 + 4000);
       const next = () => {
@@ -141,12 +143,22 @@ export class Speaker {
         const u = new SpeechSynthesisUtterance(list[i++]);
         u.lang = this.lang; u.rate = this.rate;
         if (voice) u.voice = voice;
+        u.onstart = () => { if (my === this.gen) { this.speaking = true; this.webTalking = true; } };
         u.onend = next;
         u.onerror = (e) => { if (e.error === 'interrupted' || e.error === 'canceled') done(); else next(); };
         synth.speak(u);
       };
       next();
     });
+  }
+
+  // Wie laut gerade gesprochen wird (0 … ~0,3); nur bei der natürlichen Stimme messbar
+  level() {
+    if (!this.analyser || !this.src) return 0;
+    this.analyser.getFloatTimeDomainData(this.buf);
+    let sum = 0;
+    for (let i = 0; i < this.buf.length; i++) sum += this.buf[i] * this.buf[i];
+    return Math.sqrt(sum / this.buf.length);
   }
 
   wait(ms, my) {
@@ -161,6 +173,7 @@ export class Speaker {
 
   stop() {
     this.gen++;
+    this.speaking = false; this.webTalking = false;
     if (this.waitRes) this.waitRes();
     if (this.src) { const s = this.src, d = this.srcDone; s.onended = null; try { s.stop(); } catch { /* schon aus */ } if (d) d(); }
     if (this.piper) this.piper.clear();
