@@ -14,6 +14,21 @@ LESSON = [
  {"t":"step","page":"new","say":"Zusammengefasst: Muskelarbeit pumpt das Blut zurück zum Herzen.","draw":[{"k":"box","x":40,"y":80,"w":200,"h":80,"s":"Muskel spannt an","c":"red"},{"k":"arrow","p":[240,120,300,120]},{"k":"box","x":300,"y":80,"w":200,"h":80,"s":"Vene wird gedrückt","c":"blue"},{"k":"arrow","p":[500,120,560,120]},{"k":"box","x":560,"y":80,"w":200,"h":80,"s":"Blut fließt zum Herzen","c":"green","id":"b3"},{"k":"ring","of":"b3"},{"k":"table","x":40,"y":240,"cols":["Bewegung","Folge"],"rows":[["Gehen","guter Rückfluss"],["langes Stehen","Blut staut sich"]],"cw":[300,360]},{"k":"mark","x":40,"y":400,"w":250,"h":34},{"k":"text","x":46,"y":428,"s":"Beine bewegen!","size":30,"bold":True}]},
  {"t":"notes","points":["Venen haben Klappen, die einen Rückfluss verhindern.","Kontrahierende Muskeln drücken die tiefen Venen zusammen."],"terms":[{"term":"Muskelpumpe","def":"Rückfluss des venösen Blutes durch Muskelkontraktion"}]},
  {"t":"quiz","q":[{"q":"Was verhindert den Rückfluss in den Beinvenen?","o":["Venenklappen","Arterien","Lymphknoten","Sehnen"],"a":0,"why":"Die Klappen schließen, sobald das Blut zurückfließen will."},{"q":"Wann arbeitet die Muskelpumpe am wenigsten?","o":["Beim Gehen","Beim Radfahren","Beim langen Stehen","Beim Treppensteigen"],"a":2,"why":"Ohne Muskelarbeit fehlt der Druck auf die Venen."}]},
+ {"t":"cards","c":[{"q":"Wozu dienen die Venenklappen?","a":"Sie lassen das Blut nur Richtung Herz fließen."},{"q":"Was macht ein Muskel bei der Muskelpumpe mit der Vene?","a":"Er wird beim Anspannen dicker und drückt die Vene zusammen."}]},
+ {"t":"end"},
+]
+FEY_START = [
+ {"t":"meta","title":"Herzzyklus erklären"},
+ {"t":"ask","page":"new","say":"Sie erklären mir jetzt bitte den Herzzyklus. Fangen Sie an.","draw":[{"k":"text","x":40,"y":60,"s":"Herzzyklus","size":40}]},
+]
+FEY_NEXT = [
+ {"t":"step","say":"Die Systole haben Sie richtig beschrieben. Zu den Klappen fehlt mir etwas.","draw":[{"k":"text","x":40,"y":150,"s":"Systole: Kammern kontrahieren","size":28,"c":"green"},{"k":"text","x":40,"y":220,"s":"Lücke: Welche Klappen?","size":28,"c":"red","id":"gap1"}]},
+ {"t":"ask","say":"Welche Klappen sind in der Austreibungsphase offen?","draw":[]},
+]
+FEY_END = [
+ {"t":"step","page":"new","say":"Gut erklärt. Eine Lücke bleibt: In der Austreibungsphase sind die Taschenklappen offen.","draw":[{"k":"text","x":40,"y":60,"s":"Rückmeldung","size":40},{"k":"text","x":40,"y":150,"s":"gut: Systole","size":28,"c":"green"},{"k":"text","x":40,"y":220,"s":"Lücke: Taschenklappen","size":28,"c":"red"}]},
+ {"t":"notes","points":["In der Austreibungsphase sind die Taschenklappen offen."],"terms":[]},
+ {"t":"cards","c":[{"q":"Welche Klappen sind in der Austreibungsphase offen?","a":"Die Taschenklappen (Aorten- und Pulmonalklappe)."}]},
  {"t":"end"},
 ]
 ANSWER = [
@@ -83,7 +98,9 @@ def handle_gemini(route):
     calls.setdefault("bodies", []).append(body)
     if 'PROSA' in body:
         return route.fulfill(status=200, headers={'content-type': 'text/event-stream'}, body="data: " + json.dumps({"candidates": [{"content": {"parts": [{"text": "Das ist eine Antwort ganz ohne Tafelformat."}]}}]}) + "\n\n")
-    if 'Meine Antwort' in body: objs = HW_NEXT
+    if 'Ich möchte dir dieses Thema erklären' in body:
+        objs = FEY_END if 'Ich bin fertig mit meiner Erklärung' in body else FEY_NEXT if 'Meine Antwort' in body else FEY_START
+    elif 'Meine Antwort' in body: objs = HW_NEXT
     elif 'Zwischenfrage' in body or 'Im Quiz habe ich' in body: objs = ANSWER
     elif 'bei dieser Aufgabe' in body: objs = HW_START
     else: objs = LESSON
@@ -282,6 +299,106 @@ try:
         page.wait_for_selector('.msg.tutor', timeout=30000)
         check('"inlineData":{"mimeType":"application/pdf"' in calls["bodies"][-1], 'Plan B: kleine PDF direkt in der Anfrage')
         check(not errs, f'Dateien: keine Seitenfehler {errs[:3]}')
+        ctx.close()
+
+        # Karteikarten: am Ende der Lektion gespeichert, ab morgen fällig, Wiederholung mit FSRS
+        IDB_CARDS = """new Promise(r => { const q = indexedDB.open('tutor'); q.onsuccess = () => { const t = q.result.transaction('cards').objectStore('cards').getAll(); t.onsuccess = () => r(t.result); }; })"""
+        ctx = b.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2, has_touch=True, is_mobile=True)
+        page = ctx.new_page()
+        errs = []
+        page.on('pageerror', lambda e: errs.append(str(e)))
+        page.on('dialog', lambda d: d.accept())
+        page.route('**/generativelanguage.googleapis.com/**', handle_gemini)
+        page.goto(BASE)
+        page.evaluate("localStorage.setItem('tutor.settings', JSON.stringify({geminiKey:'G', voice:false, rate:1.5, speed:2}))")
+        page.reload(); page.wait_for_timeout(600)
+        check(page.is_hidden('#dueWrap'), 'Karten: ohne Karten kein Hinweis auf der Startseite')
+        page.fill('#q', 'Muskelpumpe'); page.click('#start')
+        page.wait_for_selector('text=Karteikarten gespeichert', timeout=40000)
+        lesson_id = page.evaluate("location.hash.split('/')[2]")
+        cs = page.evaluate(IDB_CARDS)
+        check(len(cs) == 4 and sum(c['kind'] == 'mc' for c in cs) == 2, f'Karten: 2 Karteikarten + 2 Quizfragen gespeichert ({len(cs)})')
+        check(all(c['lesson'] == lesson_id and c['src'] == 'lesson' for c in cs), 'Karten: gehören zur Lektion')
+        page.screenshot(path=f'{OUT}/karten-gespeichert.png')
+        page.evaluate("history.back()"); page.wait_for_timeout(200)
+        page.goto(BASE + '#/'); page.wait_for_timeout(600)
+        check(page.is_visible('#dueWrap') and 'alles wiederholt' in page.inner_text('#dueWrap') and '4 Karten' in page.inner_text('#dueWrap'), f'Karten: heute noch nichts fällig, morgen 4 ({page.inner_text("#dueWrap")})')
+        # einen Tag vorspulen: alle Karten fällig
+        page.evaluate("""new Promise(r => { const q = indexedDB.open('tutor'); q.onsuccess = () => { const st = q.result.transaction('cards', 'readwrite').objectStore('cards'); st.getAll().onsuccess = (e) => { for (const c of e.target.result) { c.fsrs.due = new Date(Date.now() - 3600e3).toISOString(); st.put(c); } st.transaction.oncomplete = r; }; }; })""")
+        page.reload(); page.wait_for_timeout(700)
+        check('4 Karteikarten' in page.inner_text('#dueWrap') and page.is_visible('#dueGo'), f'Karten: 4 fällig auf der Startseite ({page.inner_text("#dueWrap")})')
+        page.screenshot(path=f'{OUT}/karten-start.png')
+        page.click('#dueGo'); page.wait_for_selector('#review:not([hidden]) .rv-card')
+        check(page.inner_text('#rvLeft') == 'noch 4', f'Karten: Zähler ({page.inner_text("#rvLeft")})')
+        check(page.inner_text('.rv-q') == 'Wozu dienen die Venenklappen?', f'Karten: erste Karte ({page.inner_text(".rv-q")})')
+        page.screenshot(path=f'{OUT}/karten-frage.png')
+        page.click('text=Antwort zeigen')
+        check(page.locator('.grade').count() == 4 and page.is_visible('.rv-a'), 'Karten: Antwort und vier Bewertungen')
+        labels = page.locator('.grade span').all_inner_texts()
+        check(labels[0].endswith('Min') and labels[3].endswith(('Tag', 'Tage')), f'Karten: Bewertungen zeigen, wann die Karte wiederkommt ({labels})')
+        page.screenshot(path=f'{OUT}/karten-antwort.png')
+        page.click('.grade.g-good')
+        page.wait_for_function("() => document.querySelector('.rv-q')?.textContent.startsWith('Was macht')")
+        page.click('text=Antwort zeigen'); page.keyboard.press('1')  # Taste 1 = Nochmal
+        page.wait_for_selector('.rv-card .opt', timeout=3000)
+        check(page.locator('.rv-card .opt').count() == 4, 'Karten: Quizfrage als Auswahl')
+        page.locator('.rv-card .opt').nth(1).click()  # falsch
+        check(page.locator('.rv-card .opt.wrong').count() == 1 and page.is_visible('text=Weiter'), 'Karten: falsche Wahl markiert, weiter mit Nochmal')
+        page.screenshot(path=f'{OUT}/karten-quiz.png')
+        page.click('text=Weiter'); page.wait_for_timeout(300)
+        rounds = 0
+        while not page.locator('.rv-end').count() and rounds < 12:
+            rounds += 1
+            if page.locator('.rv-card .opt').count():
+                right = page.evaluate("(() => { const q = document.querySelector('.rv-q').textContent; return q.includes('Rückfluss') ? 0 : 2; })()")
+                page.locator('.rv-card .opt').nth(right).click()
+            else:
+                page.click('text=Antwort zeigen')
+            page.click('.grade.g-easy')
+            page.wait_for_timeout(300)
+        end = page.inner_text('.rv-end')
+        check('Geschafft' in end and '4 Karten wiederholt, 2 davon gleich gewusst' in end, f'Karten: Abschluss mit Bilanz ({end[:90]})')
+        cs = page.evaluate(IDB_CARDS)
+        check(all(c['fsrs']['reps'] >= 1 for c in cs), 'Karten: alle bewertet und gespeichert')
+        page.screenshot(path=f'{OUT}/karten-ende.png')
+        page.click('.rv-end .primary'); page.wait_for_timeout(500)
+        check('alles wiederholt' in page.inner_text('#dueWrap'), f'Karten: danach nichts mehr fällig ({page.inner_text("#dueWrap")})')
+        # Üben zu einer Lektion aus dem Menü, Karte löschen, zurück zur Lektion
+        page.goto(BASE + '#/l/' + lesson_id); page.wait_for_timeout(600)
+        page.click('#lMenuBtn'); page.click('#lMenu button[value=cards]')
+        page.wait_for_selector('#review:not([hidden]) .rv-card')
+        check(page.inner_text('#rvTitle') == 'Die Muskelpumpe' and page.inner_text('#rvLeft') == 'noch 4', f'Lektion üben: alle 4 Karten der Lektion ({page.inner_text("#rvLeft")})')
+        page.click('.rv-del'); page.wait_for_timeout(300)
+        check(len(page.evaluate(IDB_CARDS)) == 3, 'Lektion üben: Karte gelöscht')
+        page.click('#rvBack'); page.wait_for_selector('#lesson:not([hidden])')
+        check(True, 'Lektion üben: zurück zur Lektion')
+        page.click('#lMenuBtn'); page.click('#lMenu button[value=delete]'); page.wait_for_timeout(600)
+        check(len(page.evaluate(IDB_CARDS)) == 0, 'Lektion löschen: ihre Karteikarten sind auch weg')
+        check(page.is_hidden('#dueWrap'), 'Lektion löschen: Startseite ohne Kartenhinweis')
+
+        # Erklär-Modus (Feynman): ich erkläre, der Prüfer fragt nach, Lücken werden Karteikarten
+        page.click('.mode[data-mode=feynman]')
+        check(page.is_visible('#audience') and page.inner_text('#start') == 'Los, ich erkläre', 'Erklären: Auswahl, wem ich es erkläre')
+        page.click('[data-aud=pruefer]')
+        check(page.get_attribute('[data-aud=pruefer]', 'aria-checked') == 'true', 'Erklären: Prüfer gewählt')
+        page.screenshot(path=f'{OUT}/erklaeren-start.png')
+        page.fill('#q', 'Herzzyklus'); page.click('#start')
+        page.wait_for_function("() => document.getElementById('r').placeholder === 'Deine Erklärung …'", timeout=15000)
+        check('strenger, aber fairer Prüfer' in calls["bodies"][-1] and 'erklärt DIR' in calls["bodies"][-1], 'Erklären: Rolle Prüfer im Auftrag ans Modell')
+        check('Ich bin fertig' in page.inner_text('#quick') and 'Anders erklären' not in page.inner_text('#quick'), f'Erklären: eigene Schnellknöpfe ({page.inner_text("#quick")})')
+        page.fill('#r', 'In der Systole ziehen sich die Kammern zusammen und pumpen Blut raus.'); page.press('#r', 'Enter')
+        page.wait_for_function("() => document.querySelectorAll('.msg.tutor').length === 3 && document.getElementById('r').placeholder === 'Deine Erklärung …'", timeout=15000)
+        red = page.evaluate("[...document.querySelectorAll('#board .page:not([hidden]) .el.c-red text')].map(t => t.textContent).join(' ')")
+        check('Lücke' in red, f'Erklären: Lücke rot an der Tafel ({red})')
+        page.screenshot(path=f'{OUT}/erklaeren-luecke.png')
+        page.click('#quick [data-quick=done]')
+        page.wait_for_selector('text=vor allem zu deinen Lücken', timeout=15000)
+        check('Ich bin fertig mit meiner Erklärung' in calls["bodies"][-1], 'Erklären: „fertig“ geht ans Modell')
+        fc = [c for c in page.evaluate(IDB_CARDS) if c['src'] == 'feynman']
+        check(len(fc) == 1 and 'Taschenklappen' in fc[0]['a'], f'Erklären: Lücke als Karteikarte ({len(fc)})')
+        page.screenshot(path=f'{OUT}/erklaeren-ende.png')
+        check('Anders erklären' in page.inner_text('#quick') and 'Ich bin fertig' not in page.inner_text('#quick'), 'Erklären: nach der Rückmeldung wieder die üblichen Schnellknöpfe')
+        check(not errs, f'Karten/Erklären: keine Seitenfehler {errs[:3]}')
         ctx.close()
 
         # Wiedergabe: Weggewischtes bleibt weg

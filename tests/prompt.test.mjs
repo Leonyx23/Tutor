@@ -92,3 +92,34 @@ test('compose schickt die eigene letzte Nachricht nicht doppelt (steht schon in 
   const t = compose(first, [{ who: 'tutor', text: 'Das Herz pumpt.' }, { who: 'me', text: 'Wie schnell?' }], followUp({ kind: 'question', text: 'Wie schnell?' }))[0].text;
   assert.equal(t.split('Wie schnell?').length - 1, 1);
 });
+
+test('toEvent: Karteikarten brauchen Frage und Antwort', () => {
+  const e = toEvent({ t: 'cards', c: [{ q: 'Was ist die Systole?', a: 'Anspannungs- und Austreibungsphase' }, { q: 'ohne Antwort' }, { front: 'Vorne', back: 'Hinten' }] });
+  assert.equal(e.type, 'cards');
+  assert.deepEqual(e.c, [{ q: 'Was ist die Systole?', a: 'Anspannungs- und Austreibungsphase' }, { q: 'Vorne', a: 'Hinten' }]);
+  assert.equal(toEvent({ t: 'cards', cards: [{ q: 'a', a: 'b' }] }).c.length, 1);
+});
+
+test('Lektionen enden mit Karteikarten', () => {
+  for (const mode of ['topic', 'exam', 'homework']) assert.match(systemPrompt({ mode }), /cards/);
+  assert.match(systemPrompt({ mode: 'topic' }), /"t":"cards"/);
+});
+
+test('Erklär-Modus: die Lernende erklärt, der Tutor spielt die gewählte Rolle und markiert Lücken rot', () => {
+  const kid = systemPrompt({ mode: 'feynman', audience: 'kind' });
+  assert.match(kid, /erklärt DIR/);
+  assert.match(kid, /Kind/);
+  assert.match(kid, /Lücke/);
+  assert.match(kid, /red/);
+  assert.match(kid, /cards/);
+  assert.match(systemPrompt({ mode: 'feynman', audience: 'pruefer' }), /Prüfer/);
+  assert.match(systemPrompt({ mode: 'feynman' }), /Mitschülerin/, 'Standard: Mitschülerin');
+  assert.match(firstMessage({ mode: 'feynman', text: 'Herzzyklus' }).text, /erklären[\s\S]*Herzzyklus/);
+});
+
+test('followUp: fertig erklärt und Denkanstoß', () => {
+  assert.match(followUp({ kind: 'done' }).text, /fertig/);
+  assert.match(followUp({ kind: 'done' }).text, /cards/);
+  assert.match(followUp({ kind: 'stuck', board: 'e1 text' }).text, /Denkanstoß/);
+  assert.match(followUp({ kind: 'stuck', board: 'e1 text' }).text, /e1 text/);
+});

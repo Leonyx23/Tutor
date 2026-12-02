@@ -5,7 +5,7 @@ const P = 'tutor.';
 export const DEFAULTS = {
   geminiKey: '', groqKey: '',
   voice: true, voiceURI: '', rate: 1, speed: 1, auto: true,
-  lang: 'de', theme: 'auto',
+  lang: 'de', theme: 'auto', audience: 'mitschueler',
   about: 'Ich mache eine Ausbildung zur Physiotherapeutin, Schwerpunkt Anatomie und Physiologie.',
 };
 
@@ -25,17 +25,18 @@ export const routerStore = {
 };
 
 // ---------- IndexedDB ----------
-// lessons: komplette Lektionen · meta: nur Titel/Art/Datum für Listen (schnell) · blobs: Originaldateien
+// lessons: komplette Lektionen · meta: nur Titel/Art/Datum für Listen (schnell) · blobs: Originaldateien · cards: Karteikarten
 let dbp = null;
 const summary = (l) => ({ id: l.id, title: l.title, mode: l.mode, updated: l.updated, created: l.created, done: l.done, prompt: l.prompt });
 function db() {
   if (dbp) return dbp;
   dbp = new Promise((res, rej) => {
-    const r = indexedDB.open('tutor', 3);
+    const r = indexedDB.open('tutor', 4);
     r.onupgradeneeded = (ev) => {
       const d = r.result;
       if (!d.objectStoreNames.contains('lessons')) d.createObjectStore('lessons', { keyPath: 'id' });
       if (!d.objectStoreNames.contains('blobs')) d.createObjectStore('blobs');
+      if (!d.objectStoreNames.contains('cards')) d.createObjectStore('cards', { keyPath: 'id' });
       if (!d.objectStoreNames.contains('meta')) {
         const meta = d.createObjectStore('meta', { keyPath: 'id' });
         // vorhandene Lektionen einmalig in die Übersicht übernehmen
@@ -85,4 +86,17 @@ export const blobs = {
   get(id) { return tx('blobs', 'readonly', (t) => req(t.objectStore('blobs').get(id))); },
   remove(ids) { return tx('blobs', 'readwrite', (t) => { for (const id of [].concat(ids)) t.objectStore('blobs').delete(id); }); },
   clear() { return tx('blobs', 'readwrite', (t) => { t.objectStore('blobs').clear(); }); },
+};
+
+// Karteikarten (siehe deck.js)
+export const cards = {
+  all() { return tx('cards', 'readonly', (t) => req(t.objectStore('cards').getAll())).then((x) => x || []); },
+  put(c) { return tx('cards', 'readwrite', (t) => { t.objectStore('cards').put(c); }); },
+  add(list) { return tx('cards', 'readwrite', (t) => { const st = t.objectStore('cards'); for (const c of list) st.put(c); }); },
+  remove(id) { return tx('cards', 'readwrite', (t) => { t.objectStore('cards').delete(id); }); },
+  async removeLesson(lessonId) {
+    const all = await this.all();
+    return tx('cards', 'readwrite', (t) => { const st = t.objectStore('cards'); for (const c of all) if (c.lesson === lessonId) st.delete(c.id); });
+  },
+  clear() { return tx('cards', 'readwrite', (t) => { t.objectStore('cards').clear(); }); },
 };

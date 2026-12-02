@@ -1,8 +1,9 @@
 import { Board, handReady } from './board.js';
 import { Router, TutorError, geminiUpload, needsUpload } from './providers.js';
 import { ObjectStream } from './stream.js';
-import { systemPrompt, toEvent, firstMessage, followUp, compose, LANGS, TEXT_MAX } from './prompt.js';
-import { settings, routerStore, lessons, blobs } from './store.js';
+import { systemPrompt, toEvent, firstMessage, followUp, compose, LANGS, TEXT_MAX, AUDIENCE } from './prompt.js';
+import { settings, routerStore, lessons, blobs, cards } from './store.js';
+import { cardsFromLesson, grade, preview, queue, nextIndex, nextDue, dayEnd, RATING } from './deck.js';
 import { Speaker, Listener, voicesFor } from './speech.js';
 import { Piper, VOICES, isCached, anyCached, FIRST_MB, MORE_MB } from './voice.js';
 import { mount as mountAvatar, useSpeaker } from './avatar.js';
@@ -19,23 +20,31 @@ const fmtX = (v) => Number(v).toFixed(2).replace(/0$/, '').replace('.', ',') + '
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-const MODE_NAME = { topic: 'Thema', exam: 'Prüfung', homework: 'Hausaufgabe' };
+const MODE_NAME = { topic: 'Thema', exam: 'Prüfung', homework: 'Hausaufgabe', feynman: 'Erklären' };
 const PLACEHOLDER = {
   topic: 'Was möchtest du verstehen?',
   exam: 'Welches Thema kommt dran? Häng gern dein Skript oder Fotos an.',
   homework: 'Schreib die Aufgabe ab oder fotografiere sie.',
+  feynman: 'Welches Thema erklärst du? Häng gern dein Skript an, dann prüfe ich damit.',
 };
 const EXAMPLES = {
   topic: ['Wie funktioniert die Muskelpumpe?', 'Was macht die Rotatorenmanschette?', 'Wie läuft die Blutgerinnung ab?', 'Wie entsteht ein Aktionspotenzial?'],
   exam: ['Herzzyklus: Systole und Diastole', 'Plexus brachialis und seine Nerven', 'Niere: Filtration und Rückresorption', 'Kniegelenk: Bänder und Menisken'],
   homework: ['Berechne das Herzzeitvolumen bei einer Herzfrequenz von 70 pro Minute und 80 ml Schlagvolumen.', 'Welche Muskeln arbeiten bei der Kniebeuge exzentrisch?', 'Ordne die Hirnnerven I bis XII ihren Aufgaben zu.'],
+  feynman: ['Der Herzzyklus', 'Die Muskelpumpe', 'Aufbau des Kniegelenks', 'Wie ein Reflex abläuft'],
 };
+// Schnellknöpfe in der Lektion, je nach Art
+const QUICK = {
+  feynman: [['done', 'Ich bin fertig'], ['stuck', 'Ich komme nicht weiter'], ['slower', 'Langsamer']],
+  other: [['retry', 'Anders erklären'], ['example', 'Beispiel aus der Praxis'], ['slower', 'Langsamer']],
+};
+const QUICK_SAY = { retry: 'Erklär das bitte anders.', example: 'Gib mir ein Beispiel aus der Praxis.', done: 'Ich bin fertig mit meiner Erklärung.', stuck: 'Ich komme gerade nicht weiter.' };
 
 const piper = new Piper();
 const speaker = new Speaker(piper);
 useSpeaker(speaker);
 const listener = new Listener();
-const S = { mode: 'topic', files: [], session: null, pendingStart: false, starting: false };
+const S = { mode: 'topic', audience: settings.get().audience, files: [], session: null, pendingStart: false, starting: false };
 
 // ---------------- Einstellungen anwenden ----------------
 function applySettings() {
@@ -174,8 +183,9 @@ function setPlayBtn(paused, label) {
   b.title = b.getAttribute('aria-label');
 }
 function setWaitingUI(on) {
-  $('r').placeholder = on ? 'Deine Antwort …' : 'Dazwischenfragen …';
-  tutorState(on ? 'wartet auf deine Antwort' : '');
+  const fey = S.session?.l.mode === 'feynman';
+  $('r').placeholder = on ? (fey ? 'Deine Erklärung …' : 'Deine Antwort …') : 'Dazwischenfragen …';
+  tutorState(on ? (fey ? 'hört zu' : 'wartet auf deine Antwort') : '');
   $('reply').classList.toggle('waiting', on);
 }
 
@@ -286,7 +296,7 @@ class Session {
         showThinking(true);
         $('thinkText').textContent = 'Dieses Modell ist gerade ausgelastet, ich nehme ein anderes …';
       };
-      const info = await router.stream({ system: systemPrompt({ mode: this.l.mode, lang: s.lang, about: s.about }), messages, onSwitch }, (txt) => {
+      const info = await router.stream({ system: systemPrompt({ mode: this.l.mode, lang: s.lang, about: s.about, audience: this.l.audience }), messages, onSwitch }, (txt) => {
         raw += txt;
         for (const obj of parser.push(txt)) {
           const ev = toEvent(obj);
@@ -321,6 +331,7 @@ class Session {
     }
     if (ev.type === 'notes') { if (target === 'main') this.l.notes = ev; return; }
     if (ev.type === 'quiz') { if (target === 'main' && ev.q.length) this.l.quiz = ev; return; }
+    if (ev.type === 'cards') { if (target === 'main' && ev.c.length) this.l.cards = ev.c; return; }
     if (ev.type === 'end') return;
     ev.src = target;
     (target === 'main' ? this.main : this.ins).push(ev);
@@ -399,12 +410,14 @@ class Session {
   }
 
   ask(kind, text, shown) {
+    const turn = kind === 'done' || kind === 'stuck'; // nur wenn die Lernende gerade dran ist
+    if (turn && !this.waiting) { toast('Warte kurz, bis du wieder dran bist.'); return; }
     addMe(shown ?? text);
     this.l.turns.push({ who: 'me', text: shown ?? text });
     if (this.waiting) {
       this.waiting = false; setWaitingUI(false);
       this.paused = false; setPlayBtn(false);
-      this.request(followUp({ kind: 'answer', text, board: board.describe() }), 'main');
+      this.request(followUp({ kind: turn ? kind : 'answer', text, board: board.describe() }), 'main');
       this.run();
       return;
     }
@@ -438,7 +451,23 @@ class Session {
     // fertig nur, wenn wirklich etwas erklärt wurde und keine Antwort abgebrochen ist
     this.l.done = played && !this.mainFailed;
     if (!this.afterShown && (this.l.notes || this.l.quiz)) { this.afterShown = true; renderAfter(this); }
+    if (this.l.done && !this.l.cardsSaved && !this.dead) this.saveCards();
+    if (this.l.mode === 'feynman' && S.session === this) renderQuick(this.l);
     this.saveSoon();
+  }
+
+  // Karteikarten der fertigen Lektion in die tägliche Wiederholung (einmal pro Lektion)
+  async saveCards() {
+    const l = this.l;
+    const list = cardsFromLesson(l, new Date(), l.mode === 'feynman' ? 'feynman' : 'lesson');
+    l.cardsSaved = true;
+    if (!list.length) return;
+    try { await cards.add(list); } catch { l.cardsSaved = false; toast('Die Karteikarten ließen sich nicht speichern.'); return; }
+    this.saveSoon();
+    if (S.session !== this) return;
+    const n = list.length === 1 ? 'Eine Karteikarte' : `${list.length} Karteikarten`;
+    addSys(`${n} gespeichert${l.mode === 'feynman' ? ', vor allem zu deinen Lücken' : ''}. Ab morgen kommen sie in deine tägliche Wiederholung.`,
+      [['Jetzt schon üben', () => { location.hash = '#/wiederholen/' + l.id; }]]);
   }
 
   fail(e, follow, target, count = 0) {
@@ -594,7 +623,8 @@ async function copyNotes(l) {
 
 // ---------------- Ansichten ----------------
 function show(view) {
-  for (const v of ['home', 'lesson', 'list']) $(v).hidden = v !== view;
+  if (document.body.dataset.view === 'review' && view !== 'review') speaker.stop();
+  for (const v of ['home', 'lesson', 'list', 'review']) $(v).hidden = v !== view;
   document.body.dataset.view = view;
   if (view !== 'lesson' && S.session) {
     if (!S.session.paused) { S.session.pause(true); S.session.hiddenPause = true; }
@@ -612,6 +642,7 @@ function renderPrompt(l) {
 function openLesson(sess, { fresh = false } = {}) {
   const l = sess.l;
   $('lTitle').textContent = l.title || 'Lektion';
+  renderQuick(l);
   show('lesson');
   if (fresh || S.session !== sess || !sess.rendered) {
     T.replaceChildren();
@@ -637,8 +668,19 @@ function openLesson(sess, { fresh = false } = {}) {
   }
 }
 
+// Im Erklär-Modus eigene Knöpfe, solange die Runde läuft; danach die üblichen (Rückmeldung anders erklären usw.)
+function renderQuick(l) {
+  const q = $('quick'); q.replaceChildren();
+  for (const [k, label] of QUICK[l.mode === 'feynman' && !l.done ? 'feynman' : 'other']) {
+    const b = h('button', 'chip', label); b.type = 'button'; b.dataset.quick = k;
+    q.appendChild(b);
+  }
+}
+
 async function route() {
   const hash = location.hash;
+  const rv = /^#\/wiederholen(?:\/([\w-]+))?$/.exec(hash);
+  if (rv) { openReview(rv[1] || null); return; }
   const m = /^#\/l\/([\w-]+)/.exec(hash);
   if (m) {
     if (S.session && S.session.l.id === m[1]) { openLesson(S.session); return; }
@@ -653,6 +695,7 @@ async function route() {
   if (hash === '#/lektionen') { show('list'); renderList(); return; }
   show('home');
   renderRecent();
+  renderDue();
 }
 addEventListener('hashchange', route);
 
@@ -661,6 +704,8 @@ function setMode(mode) {
   S.mode = mode;
   document.querySelectorAll('.mode').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.mode === mode)));
   $('q').placeholder = PLACEHOLDER[mode];
+  $('audience').hidden = mode !== 'feynman';
+  $('start').textContent = mode === 'feynman' ? 'Los, ich erkläre' : 'Lektion starten';
   const ex = $('examples'); ex.replaceChildren();
   for (const t of EXAMPLES[mode]) {
     const b = h('button', 'chip', t); b.type = 'button';
@@ -669,6 +714,12 @@ function setMode(mode) {
   }
 }
 document.querySelectorAll('.mode').forEach((b) => { b.onclick = () => setMode(b.dataset.mode); });
+function setAudience(a) {
+  S.audience = AUDIENCE[a] ? a : 'mitschueler';
+  settings.set({ audience: S.audience });
+  document.querySelectorAll('[data-aud]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.aud === S.audience)));
+}
+document.querySelectorAll('[data-aud]').forEach((b) => { b.onclick = () => setAudience(b.dataset.aud); });
 
 function renderFiles() {
   const u = $('files'); u.replaceChildren();
@@ -755,6 +806,7 @@ async function startLesson() {
       prompt: text, fileNames: files.map((f) => f.name), first,
       turns: [], script: [], pages: [], notes: null, quiz: null, quizState: {}, done: false, model: '',
     };
+    if (S.mode === 'feynman') lesson.audience = S.audience;
     await lessons.save(lesson).catch(() => toast('Die Lektion lässt sich auf diesem Gerät nicht speichern (Speicher voll?).'));
     $('q').value = ''; fitQ(); S.files = []; renderFiles();
     if (S.session) S.session.stop();
@@ -806,15 +858,17 @@ $('quick').onclick = (e) => {
     return;
   }
   if (!s.lastSay) { toast('Warte kurz, bis der erste Schritt da ist.'); return; }
+  if (k === 'done' || k === 'stuck') { if (s.ended) { toast('Die Runde ist schon fertig.'); return; } s.ask(k, '', QUICK_SAY[k]); return; }
   s.ended = false;
-  s.ask(k, s.lastSay, k === 'retry' ? 'Erklär das bitte anders.' : 'Gib mir ein Beispiel aus der Praxis.');
+  s.ask(k, s.lastSay, QUICK_SAY[k]);
 };
 
 // Mikrofon
-function dictate(btn, onText, onEnd) {
+function dictate(btn, onText, onEnd, continuous = false) {
   if (!listener.available) { toast('Diktieren geht in diesem Browser nicht. Nutze die Diktierfunktion der Tastatur.'); return; }
   if (listener.active) { listener.stop(); return; }
   const ok = listener.start((LANGS[settings.get().lang] || LANGS.de).tts, {
+    continuous,
     onText,
     onEnd: (t) => { btn.classList.remove('rec'); onEnd && onEnd(t); },
     onError: (err) => { btn.classList.remove('rec'); if (err === 'not-allowed') toast('Bitte erlaube den Zugriff aufs Mikrofon.'); },
@@ -827,6 +881,14 @@ $('micHome').onclick = () => {
 };
 $('micLesson').onclick = () => {
   const s = S.session;
+  if (s && s.waiting && s.l.mode === 'feynman') {
+    // Längere Erklärung: weiter zuhören, Text landet im Feld, Senden tippt sie selbst
+    if (listener.active) { listener.stop(); return; }
+    speaker.stop();
+    const base = $('r').value ? $('r').value.replace(/\s*$/, ' ') : '';
+    dictate($('micLesson'), (t) => { $('r').value = base + t; }, () => { if ($('r').value.trim()) toast('Fertig? Dann tipp auf Senden.'); }, true);
+    return;
+  }
   if (s && !s.paused && !s.waiting) s.pause(true);
   speaker.stop();
   dictate($('micLesson'), (t) => { $('r').value = t; }, (t) => {
@@ -838,7 +900,8 @@ $('micLesson').onclick = () => {
 // Lektionsmenü
 $('lMenuBtn').onclick = () => {
   const l = S.session?.l;
-  $('lInfo').textContent = l ? `${MODE_NAME[l.mode]}, begonnen ${fmtDate(l.created)}${l.model ? `. Erklärt mit ${l.model}.` : '.'}` : '';
+  const who = l?.mode === 'feynman' && AUDIENCE[l.audience] ? ` (${AUDIENCE[l.audience].name})` : '';
+  $('lInfo').textContent = l ? `${MODE_NAME[l.mode]}${who}, begonnen ${fmtDate(l.created)}${l.model ? `. Erklärt mit ${l.model}.` : '.'}` : '';
   $('lMenu').showModal();
 };
 $('lMenu').addEventListener('close', async () => {
@@ -847,9 +910,14 @@ $('lMenu').addEventListener('close', async () => {
   if (!s) return;
   if (v === 'replay') { s.ended = false; s.replay(); }
   else if (v === 'notes') copyNotes(s.l);
+  else if (v === 'cards') {
+    if (!s.l.done) { toast('Karteikarten gibt es, wenn die Lektion fertig ist.'); return; }
+    if (!s.l.cardsSaved) await s.saveCards();
+    location.hash = '#/wiederholen/' + s.l.id;
+  }
   else if (v === 'settings') openSettings();
   else if (v === 'delete') {
-    if (!confirm('Diese Lektion löschen?')) return;
+    if (!confirm('Diese Lektion und ihre Karteikarten löschen?')) return;
     s.stop(false); await removeLesson(s.l); S.session = null; location.hash = '#/'; toast('Lektion gelöscht');
   }
 });
@@ -857,8 +925,200 @@ $('lMenu').addEventListener('close', async () => {
 async function removeLesson(l) {
   const ids = (l.first?.files || []).map((f) => f.id).filter(Boolean);
   if (ids.length) await blobs.remove(ids).catch(() => {});
+  await cards.removeLesson(l.id).catch(() => {});
   await lessons.remove(l.id);
 }
+
+// ---------------- Karteikarten: tägliche Wiederholung ----------------
+const plural = (n, one, many) => (n === 1 ? one : `${n} ${many}`);
+function whenText(d, now = new Date()) {
+  if (!d) return '';
+  const end = dayEnd(now).getTime();
+  if (d < end + 86400e3) return 'morgen';
+  if (d < end + 2 * 86400e3) return 'übermorgen';
+  return 'am ' + d.toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'short' });
+}
+
+async function renderDue() {
+  const all = await cards.all().catch(() => []);
+  const wrap = $('dueWrap');
+  wrap.hidden = !all.length;
+  if (!all.length) return;
+  const now = new Date();
+  const n = queue(all, now).length;
+  const next = nextDue(all, now);
+  const nextN = next ? queue(all, next).length : 0;
+  wrap.classList.toggle('idle', !n);
+  $('dueGo').hidden = !n;
+  if (n) {
+    $('dueCount').textContent = plural(n, 'Eine Karteikarte', 'Karteikarten');
+    $('dueSub').textContent = 'warten heute auf dich';
+  } else {
+    $('dueCount').textContent = 'Heute alles wiederholt';
+    $('dueSub').textContent = next ? `${whenText(next, now)[0].toUpperCase()}${whenText(next, now).slice(1)} ${nextN === 1 ? 'ist eine Karte' : `sind ${nextN} Karten`} dran.` : '';
+  }
+}
+$('dueGo').onclick = () => { location.hash = '#/wiederholen'; };
+
+const R = { list: [], cur: null, scope: null, seen: new Map(), total: 0 };
+
+async function openReview(lessonId) {
+  show('review'); // hält eine laufende Lektion an
+  const all = await cards.all().catch(() => []);
+  R.scope = lessonId;
+  R.list = lessonId
+    ? all.filter((c) => c.lesson === lessonId).sort((a, b) => new Date(a.fsrs.due) - new Date(b.fsrs.due) || a.created - b.created || (a.pos || 0) - (b.pos || 0))
+    : queue(all, new Date());
+  R.seen = new Map(); R.total = R.list.length; R.all = all;
+  $('rvTitle').textContent = lessonId ? (R.list[0]?.title || 'Karteikarten') : 'Wiederholen';
+  nextCard();
+}
+
+function nextCard() {
+  const i = nextIndex(R.list, new Date());
+  if (i < 0) { R.cur = null; reviewEnd(); return; }
+  R.cur = R.list.splice(i, 1)[0];
+  renderCard();
+}
+
+function rvProgress() {
+  const left = R.list.length + (R.cur ? 1 : 0);
+  $('rvLeft').textContent = left ? `noch ${left}` : '';
+  const done = Math.max(0, R.total - left);
+  $('rvProg').style.width = R.total ? `${(done / R.total) * 100}%` : '0';
+}
+
+function say(text) {
+  speaker.stop();
+  const was = speaker.enabled;
+  speaker.enabled = true; // ausdrücklich angetippt: auch vorlesen, wenn Vorlesen sonst aus ist
+  speaker.unlock();
+  Promise.resolve(speaker.speak(text)).finally(() => { speaker.enabled = was; });
+}
+
+function renderCard() {
+  const c = R.cur; const body = $('rvBody');
+  body.replaceChildren();
+  rvProgress();
+  const card = h('article', 'rv-card sheet');
+  const top = h('div', 'rv-top');
+  top.appendChild(h('span', 'rv-src', c.src === 'feynman' ? `${c.title} · aus deiner Erklärung` : c.title));
+  const sp = h('button', 'icon-btn sm'); sp.type = 'button'; sp.setAttribute('aria-label', 'Vorlesen');
+  sp.innerHTML = '<svg class="ic"><use href="#i-speak"/></svg>';
+  top.appendChild(sp);
+  card.appendChild(top);
+  card.appendChild(h('p', 'rv-q', c.q));
+  const ans = h('div', 'rv-a'); ans.hidden = true;
+  card.appendChild(ans);
+  body.appendChild(card);
+  const act = h('div', 'rv-act');
+  body.appendChild(act);
+  const del = h('button', 'link rv-del', 'Karte löschen'); del.type = 'button';
+  del.onclick = async () => {
+    if (!confirm('Diese Karteikarte löschen?')) return;
+    await cards.remove(c.id).catch(() => {});
+    R.total = Math.max(0, R.total - 1);
+    toast('Karte gelöscht');
+    nextCard();
+  };
+  body.appendChild(del);
+  sp.onclick = () => say(ans.hidden ? c.q : `${c.q} ${c.kind === 'mc' ? c.o[c.right] : c.a}`);
+
+  if (c.kind === 'mc') {
+    const opts = h('div', 'opts');
+    c.o.forEach((o, oi) => {
+      const b = h('button', 'opt', o); b.type = 'button';
+      b.onclick = () => {
+        opts.querySelectorAll('button').forEach((x, xi) => { x.disabled = true; x.classList.toggle('right', xi === c.right); x.classList.toggle('wrong', xi === oi && oi !== c.right); });
+        ans.hidden = false;
+        ans.appendChild(h('p', oi === c.right ? 'ok' : 'no', oi === c.right ? 'Richtig.' : `Nicht ganz. Richtig ist: ${c.o[c.right]}`));
+        if (c.why) ans.appendChild(h('p', '', c.why));
+        if (oi === c.right) showGrades(act, ['hard', 'good', 'easy']);
+        else {
+          act.replaceChildren();
+          const go = h('button', 'primary wide', 'Weiter'); go.type = 'button';
+          go.onclick = () => rate('again'); // falsch: kommt gleich nochmal
+          act.appendChild(go); go.focus();
+        }
+      };
+      opts.appendChild(b);
+    });
+    card.insertBefore(opts, ans);
+    act.appendChild(h('p', 'hint', 'Tipp auf die richtige Antwort.'));
+    return;
+  }
+  ans.appendChild(h('p', '', c.a));
+  const flip = h('button', 'primary wide', 'Antwort zeigen'); flip.type = 'button';
+  flip.onclick = () => { ans.hidden = false; card.classList.add('open'); showGrades(act, ['again', 'hard', 'good', 'easy']); };
+  act.appendChild(flip);
+  flip.focus({ preventScroll: true });
+}
+
+const GRADE = { again: 'Nochmal', hard: 'Schwer', good: 'Gut', easy: 'Leicht' };
+function showGrades(act, keys) {
+  act.replaceChildren();
+  act.appendChild(h('p', 'hint', 'Wie gut wusstest du es?'));
+  const row = h('div', 'grades'); row.style.setProperty('--n', keys.length);
+  const pv = preview(R.cur, new Date());
+  for (const k of keys) {
+    const b = h('button', `grade g-${k}`); b.type = 'button'; b.dataset.grade = k;
+    b.appendChild(h('b', '', GRADE[k]));
+    b.appendChild(h('span', '', pv[k].text));
+    b.onclick = () => rate(k);
+    row.appendChild(b);
+  }
+  act.appendChild(row);
+}
+
+async function rate(k) {
+  const c = R.cur; if (!c) return;
+  R.cur = null;
+  const now = new Date();
+  const g = grade(c, RATING[k], now);
+  if (!R.seen.has(c.id)) R.seen.set(c.id, k);
+  try { await cards.put(g); } catch { toast('Speichern hat nicht geklappt'); }
+  // Lernkarten, die in den nächsten Minuten wieder dran sind, kommen in dieser Runde nochmal
+  const due = new Date(g.fsrs.due);
+  if (due < dayEnd(now) && due - now <= 20 * 60e3) R.list.push(g);
+  nextCard();
+}
+
+async function reviewEnd() {
+  rvProgress();
+  const body = $('rvBody'); body.replaceChildren();
+  const all = await cards.all().catch(() => []);
+  const now = new Date();
+  const next = nextDue(all, now);
+  const box = h('div', 'rv-end');
+  const n = R.seen.size;
+  if (n) {
+    const knew = [...R.seen.values()].filter((v) => v !== 'again').length;
+    box.appendChild(h('p', 'rv-big', 'Geschafft.'));
+    box.appendChild(h('p', '', `${plural(n, 'Eine Karte', 'Karten')} wiederholt, ${knew === n ? 'alle' : knew} davon gleich gewusst.`));
+  } else {
+    box.appendChild(h('p', 'rv-big', R.scope ? 'Keine Karten' : 'Heute ist nichts fällig.'));
+    if (R.scope) box.appendChild(h('p', '', 'Zu dieser Lektion gibt es keine Karteikarten.'));
+  }
+  const left = queue(all, now).length;
+  if (left && !R.scope) box.appendChild(h('p', 'muted', `${plural(left, 'Eine Karte ist', 'Karten sind')} heute später noch dran.`));
+  else if (next) box.appendChild(h('p', 'muted', `Die nächsten Karten kommen ${whenText(next, now)}.`));
+  const home = h('button', 'primary', R.scope ? 'Zurück zur Lektion' : 'Zur Startseite'); home.type = 'button';
+  home.onclick = () => { location.hash = R.scope ? '#/l/' + R.scope : '#/'; };
+  box.appendChild(home);
+  body.appendChild(box);
+  home.focus({ preventScroll: true });
+}
+
+$('rvBack').onclick = () => { location.hash = R.scope ? '#/l/' + R.scope : '#/'; };
+document.addEventListener('keydown', (e) => {
+  if (document.body.dataset.view !== 'review' || e.metaKey || e.ctrlKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+  const act = $('rvBody').querySelector('.rv-act');
+  if (!act) return;
+  if (e.key === ' ' && act.querySelector('.primary') && e.target.tagName !== 'BUTTON') { e.preventDefault(); act.querySelector('.primary').click(); return; }
+  const k = { 1: 'again', 2: 'hard', 3: 'good', 4: 'easy' }[e.key];
+  const b = k && act.querySelector(`[data-grade="${k}"]`);
+  if (b) { e.preventDefault(); b.click(); }
+});
 
 // ---------------- Listen ----------------
 function lessonItem(l, { del = false } = {}) {
@@ -872,7 +1132,7 @@ function lessonItem(l, { del = false } = {}) {
     const x = h('button', 'icon-btn sm'); x.type = 'button'; x.setAttribute('aria-label', `„${l.title}“ löschen`);
     x.innerHTML = '<svg class="ic"><use href="#i-x"/></svg>';
     x.onclick = async () => {
-      if (!confirm(`„${l.title}“ löschen?`)) return;
+      if (!confirm(`„${l.title}“ und ihre Karteikarten löschen?`)) return;
       if (S.session?.l.id === l.id) { S.session.stop(false); S.session = null; }
       await removeLesson(await lessons.get(l.id).catch(() => l) || l);
       renderList();
@@ -1020,11 +1280,11 @@ $('testKeys').onclick = async () => {
   out.textContent = lines.join('. ') + '.';
 };
 $('wipe').onclick = async () => {
-  if (!confirm('Wirklich alle Lektionen löschen? Das lässt sich nicht rückgängig machen.')) return;
+  if (!confirm('Wirklich alle Lektionen und Karteikarten löschen? Das lässt sich nicht rückgängig machen.')) return;
   if (S.session) { S.session.stop(false); S.session = null; }
-  try { await lessons.clear(); await blobs.clear().catch(() => {}); toast('Alle Lektionen gelöscht'); }
+  try { await lessons.clear(); await blobs.clear().catch(() => {}); await cards.clear().catch(() => {}); toast('Alles gelöscht'); }
   catch { toast('Löschen hat nicht geklappt. Lade die Seite neu und versuch es nochmal.'); }
-  renderRecent();
+  renderRecent(); renderDue();
 };
 
 // Ersteinrichtung
@@ -1084,6 +1344,7 @@ function heroInk() {
 // ---------------- Los ----------------
 applySettings();
 setMode('topic');
+setAudience(S.audience);
 handReady.then(heroInk); // erst messen, wenn die Handschrift da ist
 if ('serviceWorker' in navigator && location.protocol === 'https:') addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
 if (!location.hash) history.replaceState(null, '', '#/');

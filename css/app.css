@@ -134,7 +134,8 @@ a { color: var(--accent); }
 .hero-u { fill: none; stroke: var(--red); stroke-width: 5; stroke-linecap: round; }
 .hero-sub { margin: 2px 0 0; max-width: 34em; font-size: 16.5px; color: var(--text); }
 
-.modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
+.modes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
+@media (max-width: 600px) { .modes { grid-template-columns: repeat(2, 1fr); } .mode { min-height: 0; } }
 .mode {
   position: relative; border: 1px solid var(--line); background: var(--surface); border-radius: 12px;
   padding: 10px 10px 11px; text-align: left; display: flex; flex-direction: column; gap: 2px; min-height: 76px;
@@ -143,6 +144,19 @@ a { color: var(--accent); }
 .mode span { font-size: 13px; line-height: 1.3; color: var(--muted); }
 .mode[aria-checked="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .mode[aria-checked="true"] b { background: linear-gradient(transparent 38%, color-mix(in srgb, var(--marker) 85%, transparent) 38%, color-mix(in srgb, var(--marker) 85%, transparent) 92%, transparent 92%); }
+
+.audience { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -2px 0 12px; }
+.audience .muted { font-size: 14px; margin-right: 2px; }
+.audience .chip[aria-checked="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); font-weight: 700; }
+
+/* Heute fällige Karteikarten */
+.due { display: flex; align-items: center; gap: 12px; margin: -4px 0 14px; padding: 10px 10px 10px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+.due > .ic { color: var(--ink); width: 26px; height: 26px; }
+.due-text { margin: 0; flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
+.due-text b { font-family: var(--hand); font-weight: 600; font-size: 19px; color: var(--ink); }
+.due-text span { font-size: 14px; color: var(--muted); }
+.due.idle { background: transparent; border-style: dashed; }
+.due.idle b { font-size: 17px; }
 
 .composer { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 12px 12px 10px; }
 .composer:focus-within { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
@@ -282,6 +296,33 @@ a { color: var(--accent); }
 .reply input:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
 .reply.waiting input { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
 .reply .send { color: var(--accent); }
+
+/* ---------- Karteikarten wiederholen ---------- */
+.rv-left { min-width: 44px; text-align: right; font-size: 14px; color: var(--muted); padding-right: 6px; white-space: nowrap; }
+.rv-prog { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; margin: 0 0 14px; }
+.rv-prog span { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+.rv-body { display: flex; flex-direction: column; gap: 12px; }
+.rv-card { padding: 10px 16px 20px; min-height: 220px; }
+.rv-top { display: flex; align-items: center; gap: 6px; margin: 0 -8px 2px 0; }
+.rv-src { flex: 1; min-width: 0; font-size: 13.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rv-q { margin: 6px 0 16px; font-family: var(--hand); font-weight: 600; font-size: 25px; line-height: 1.35; color: var(--ink); }
+.rv-a { border-top: 2px dashed color-mix(in srgb, var(--ink) 35%, transparent); padding-top: 12px; }
+.rv-a p { margin: 0 0 6px; font-family: var(--hand); font-size: 21px; line-height: 1.4; color: var(--text); }
+.rv-a p.ok, .rv-a p.no { font-family: var(--ui); font-size: 16px; font-weight: 700; }
+.rv-a p.ok { color: var(--green); } .rv-a p.no { color: var(--red); }
+.rv-card .opts { margin-bottom: 12px; }
+.rv-act .hint { text-align: center; margin: 0 0 8px; }
+.grades { display: grid; grid-template-columns: repeat(var(--n, 4), 1fr); gap: 8px; }
+.grade { border: 1px solid var(--line); background: var(--surface); border-radius: 12px; padding: 9px 4px 8px; display: flex; flex-direction: column; align-items: center; gap: 1px; }
+.grade b { font-size: 15.5px; }
+.grade span { font-size: 13px; color: var(--muted); }
+.grade:hover { border-color: currentColor; }
+.g-again b { color: var(--red); } .g-hard b { color: var(--orange); } .g-good b { color: var(--green); } .g-easy b { color: var(--blue); }
+.rv-del { align-self: center; color: var(--muted); font-weight: 400; font-size: 14px; }
+.rv-end { text-align: center; padding: 34px 8px; }
+.rv-end p { margin: 0 0 6px; }
+.rv-big { font-family: var(--hand); font-weight: 600; font-size: 30px; color: var(--ink); }
+.rv-end .primary { margin-top: 16px; }
 
 /* Tafel im Vollbild */
 .board-wrap.fs {

@@ -37,6 +37,8 @@
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-speak" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></symbol>
+  <symbol id="i-cards" viewBox="0 0 24 24"><rect x="3.5" y="7" width="13" height="13" rx="1.5"/><path d="M7.5 4h11.5a1.5 1.5 0 0 1 1.5 1.5V16"/></symbol>
 </svg>
 
 <main id="app">
@@ -54,10 +56,23 @@
       <p class="hero-sub">Frag einfach. Ich erkläre es dir Schritt für Schritt und zeichne dabei mit.</p>
     </div>
 
+    <section id="dueWrap" class="due" hidden>
+      <svg class="ic" aria-hidden="true"><use href="#i-cards"/></svg>
+      <p class="due-text"><b id="dueCount"></b><span id="dueSub"></span></p>
+      <button id="dueGo" class="primary" type="button">Wiederholen</button>
+    </section>
+
     <div class="modes" role="radiogroup" aria-label="Art der Lektion">
       <button type="button" role="radio" class="mode" data-mode="topic" aria-checked="true"><b>Thema</b><span>Etwas Neues verstehen</span></button>
       <button type="button" role="radio" class="mode" data-mode="exam" aria-checked="false"><b>Prüfung</b><span>Mit deinen Unterlagen wiederholen</span></button>
       <button type="button" role="radio" class="mode" data-mode="homework" aria-checked="false"><b>Hausaufgabe</b><span>Hinweise statt fertiger Lösung</span></button>
+      <button type="button" role="radio" class="mode" data-mode="feynman" aria-checked="false"><b>Erklären</b><span>Du erklärst, ich frage nach</span></button>
+    </div>
+    <div id="audience" class="audience" role="radiogroup" aria-labelledby="audLabel" hidden>
+      <span id="audLabel" class="muted">Wem erklärst du es?</span>
+      <button type="button" role="radio" class="chip" data-aud="kind" aria-checked="false">einem Kind</button>
+      <button type="button" role="radio" class="chip" data-aud="mitschueler" aria-checked="true">einer Mitschülerin</button>
+      <button type="button" role="radio" class="chip" data-aud="pruefer" aria-checked="false">dem Prüfer</button>
     </div>
 
     <form id="ask" class="composer" autocomplete="off">
@@ -114,11 +129,7 @@
           <div class="ava" id="ava"></div>
           <p class="tutor-who"><b id="avaName"></b><span id="avaState"></span></p>
         </div>
-        <div class="chips quick" id="quick">
-          <button type="button" class="chip" data-quick="retry">Anders erklären</button>
-          <button type="button" class="chip" data-quick="example">Beispiel aus der Praxis</button>
-          <button type="button" class="chip" data-quick="slower">Langsamer</button>
-        </div>
+        <div class="chips quick" id="quick"></div>
         <ol class="transcript" id="transcript"></ol>
         <form id="reply" class="reply" autocomplete="off">
           <button type="button" id="playPause" class="icon-btn" aria-label="Anhalten"><svg class="ic"><use href="#i-pause"/></svg></button>
@@ -129,6 +140,17 @@
         </form>
       </div>
     </div>
+  </section>
+
+  <!-- ============ Karteikarten wiederholen ============ -->
+  <section id="review" class="view" hidden>
+    <header class="top">
+      <button id="rvBack" class="icon-btn" type="button" aria-label="Zurück"><svg class="ic"><use href="#i-back"/></svg></button>
+      <h1 id="rvTitle" class="ltitle">Wiederholen</h1>
+      <span id="rvLeft" class="rv-left" aria-live="polite"></span>
+    </header>
+    <div class="rv-prog" aria-hidden="true"><span id="rvProg"></span></div>
+    <div id="rvBody" class="rv-body"></div>
   </section>
 
   <!-- ============ Meine Lektionen ============ -->
@@ -200,7 +222,7 @@
 
     <fieldset>
       <legend>Daten</legend>
-      <button type="button" id="wipe" class="danger">Alle Lektionen löschen</button>
+      <button type="button" id="wipe" class="danger">Alle Lektionen und Karteikarten löschen</button>
     </fieldset>
   </form>
 </dialog>
@@ -227,6 +249,7 @@
   <form method="dialog" class="dlg menu">
     <button value="replay" type="submit">Von vorn abspielen</button>
     <button value="notes" type="submit">Notizen kopieren</button>
+    <button value="cards" type="submit">Karteikarten üben</button>
     <button value="settings" type="submit">Einstellungen</button>
     <button value="delete" type="submit" class="danger-text">Lektion löschen</button>
     <p id="lInfo" class="hint"></p>

@@ -10,10 +10,16 @@ Stufen von **Google Gemini** und, als Reserve, **Groq**.
   Dateien bis 2 GB: große PDFs werden über die Gemini-Files-API hochgeladen (dort 48 Stunden gespeichert);
   das Original bleibt auf dem Gerät und wird bei Bedarf automatisch neu hochgeladen.
 - **Hausaufgabe**: gibt Hinweise statt der fertigen Lösung und wartet auf deine Antwort.
+- **Erklären** (Feynman-Methode): Du erklärst das Thema, der Tutor spielt ein Kind, eine Mitschülerin oder einen Prüfer
+  und fragt nach. Was stimmt, schreibt er grün an die Tafel, Lücken und Fehler rot. Am Ende gibt es eine Rückmeldung,
+  und jede Lücke wird eine Karteikarte. Diktieren hört bei langen Erklärungen weiter zu.
 - Jederzeit dazwischenfragen (Text oder Sprache), „Anders erklären“, „Beispiel aus der Praxis“.
 - Vorlesen mit natürlichen Stimmen (Kerstin, Thorsten), die direkt auf dem Gerät laufen (Piper, kein Server, kein Limit,
   nach dem ersten Laden offline). Ohne geladene Stimme spricht die Stimme des Geräts. Diktieren über den Browser.
 - Notizen und Quiz am Ende, falsche Antworten werden an der Tafel erklärt.
+- **Karteikarten**: Jede fertige Lektion legt Karten an (Fragen des Modells und die Quizfragen). Ab dem nächsten Morgen
+  kommen sie in die tägliche Wiederholung auf der Startseite, geplant mit FSRS (wie in Anki): Nochmal, Schwer, Gut, Leicht,
+  höchstens 20 neue Karten pro Tag, ein Lerntag endet um 4 Uhr. Karten einer Lektion lassen sich auch sofort üben.
 - Alle Lektionen werden auf dem Gerät gespeichert und lassen sich wieder abspielen.
 - Hell als Karopapier, dunkel als Schiefertafel.
 
@@ -31,6 +37,7 @@ Der Tutor kann sich irren – Wichtiges mit Skript oder Atlas prüfen.
 - `js/board.js` – Tafel mit Zeichen-Animation (SVG 800 × 600)
 - `js/layout.js` – Prüfen und Anordnen der Tafel-Elemente
 - `js/prompt.js` – Anweisungen an das Modell
+- `js/deck.js`, `js/vendor/ts-fsrs.mjs` – Karteikarten und Wiederholungsplan (FSRS über [ts-fsrs](https://github.com/open-spaced-repetition/ts-fsrs) 6.0.1, MIT, Lizenz in `js/vendor/`)
 - `js/providers.js` – Gemini/Groq, Modellwahl und automatischer Wechsel bei Tageslimit
 - `js/stream.js` – liest die Antwort Stück für Stück
 - `sw.js`, `manifest.webmanifest`, `icons/` – installierbare Web-App, offline nutzbar

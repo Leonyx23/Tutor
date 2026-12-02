@@ -190,11 +190,11 @@ export class Listener {
   get available() { return !!this.SR; }
   get active() { return !!this.rec; }
 
-  start(lang, { onText, onEnd, onError }) {
+  start(lang, { onText, onEnd, onError, continuous = false }) {
     if (!this.SR) return false;
     this.stop();
     const rec = new this.SR();
-    rec.lang = lang; rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
+    rec.lang = lang; rec.interimResults = true; rec.continuous = continuous; rec.maxAlternatives = 1;
     let finalText = '';
     rec.onresult = (e) => {
       let interim = '';

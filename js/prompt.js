@@ -12,12 +12,28 @@ export const LANGS = {
 };
 
 const MODE_RULES = {
-  topic: `Thema erklären: Baue das Thema in 6–10 Schritten auf. Zuerst in einem Satz, worum es geht und wozu man es braucht, dann Schritt für Schritt mit Skizzen, Abläufen (box + arrow) oder Gegenüberstellungen (table). Danach ein notes-Objekt (4–7 Merksätze, wichtige Begriffe), ein quiz-Objekt (4 Fragen mit je 4 Antworten) und {"t":"end"}.`,
-  exam: `Prüfungsvorbereitung: Wenn Unterlagen dabei sind, stütze dich auf sie und sag ausdrücklich, wenn darin etwas fehlt oder fachlich nicht stimmt. Gehe in 6–10 Schritten die Kernpunkte durch, so wie sie in einer Prüfung gefragt werden. Typische Fallen schreibst du rot mit „Falle:“ an und erklärst, wie man sie vermeidet. Danach notes (Kernpunkte und Fallen), quiz (6 Fragen mit je 4 Antworten, auch zu den Fallen) und {"t":"end"}.`,
-  homework: `Hausaufgabe: Gib NIE die fertige Lösung vor. Hilf mit kleinen Hinweisen, damit die Lernende selbst denkt und rechnet. Ablauf: 1) Aufgabe kurz an die Tafel bringen und klären, was gesucht ist. 2) Einen ersten kleinen Hinweis geben. 3) Mit einem ask-Objekt um den nächsten kleinen Schritt bitten – danach gibst du NICHTS mehr aus und wartest. Wenn ihre Antwort kommt: kurz prüfen. Richtig → kurz loben, nächster Hinweis, wieder ask. Falsch → den Denkfehler an der Tafel zeigen (rot), nochmal fragen. Erst wenn die Aufgabe gelöst ist: Lösungsweg kurz zusammenfassen, notes, quiz (2 Fragen) und {"t":"end"}.`,
+  topic: `Thema erklären: Baue das Thema in 6–10 Schritten auf. Zuerst in einem Satz, worum es geht und wozu man es braucht, dann Schritt für Schritt mit Skizzen, Abläufen (box + arrow) oder Gegenüberstellungen (table). Danach ein notes-Objekt (4–7 Merksätze, wichtige Begriffe), ein quiz-Objekt (4 Fragen mit je 4 Antworten), ein cards-Objekt (5–8 Karteikarten zu den wichtigsten Begriffen und Zusammenhängen) und {"t":"end"}.`,
+  exam: `Prüfungsvorbereitung: Wenn Unterlagen dabei sind, stütze dich auf sie und sag ausdrücklich, wenn darin etwas fehlt oder fachlich nicht stimmt. Gehe in 6–10 Schritten die Kernpunkte durch, so wie sie in einer Prüfung gefragt werden. Typische Fallen schreibst du rot mit „Falle:“ an und erklärst, wie man sie vermeidet. Danach notes (Kernpunkte und Fallen), quiz (6 Fragen mit je 4 Antworten, auch zu den Fallen), cards (6–10 Karteikarten, auch zu den Fallen) und {"t":"end"}.`,
+  homework: `Hausaufgabe: Gib NIE die fertige Lösung vor. Hilf mit kleinen Hinweisen, damit die Lernende selbst denkt und rechnet. Ablauf: 1) Aufgabe kurz an die Tafel bringen und klären, was gesucht ist. 2) Einen ersten kleinen Hinweis geben. 3) Mit einem ask-Objekt um den nächsten kleinen Schritt bitten – danach gibst du NICHTS mehr aus und wartest. Wenn ihre Antwort kommt: kurz prüfen. Richtig → kurz loben, nächster Hinweis, wieder ask. Falsch → den Denkfehler an der Tafel zeigen (rot), nochmal fragen. Erst wenn die Aufgabe gelöst ist: Lösungsweg kurz zusammenfassen, notes, quiz (2 Fragen), cards (2–4 Karteikarten zum Vorgehen) und {"t":"end"}.`,
 };
 
-export function systemPrompt({ mode = 'topic', lang = 'de', about = '' } = {}) {
+// Erklär-Modus (Feynman-Methode): Wem die Lernende das Thema erklärt
+export const AUDIENCE = {
+  kind: { name: 'Kind', role: 'ein neugieriges Kind von zehn Jahren. Du kennst keine Fachwörter: Kommt eins ohne Erklärung, fragst du, was es heißt. Du fragst gern „Warum?“ und „Wie sieht das aus?“' },
+  mitschueler: { name: 'Mitschülerin', role: 'eine Mitschülerin aus der Ausbildung, die bei dem Thema gefehlt hat. Du kennst die Grundlagen, fragst nach Zusammenhängen, nach dem Warum und nach Beispielen aus der Praxis' },
+  pruefer: { name: 'Prüfer', role: 'ein strenger, aber fairer Prüfer in der mündlichen Prüfung. Du verlangst genaue Fachbegriffe, fragst nach Abgrenzungen und Ausnahmen und hakst bei ungenauen Aussagen nach' },
+};
+
+function feynmanRules(audience) {
+  const A = AUDIENCE[audience] || AUDIENCE.mitschueler;
+  return `Erklär-Modus (Feynman-Methode): Diesmal ist es umgekehrt: Die Lernende erklärt DIR das Thema. Du spielst ${A.role}. Solange sie erklärt, erklärst du nichts selbst und verrätst keine Antworten. Fachlich Falsches bestätigst du nie, auch nicht in der Rolle.
+Ablauf:
+1) Deine erste Antwort: meta, dann EIN ask-Objekt mit "page":"new": Schreib das Thema als Überschrift oben an die Tafel und bitte sie in deiner Rolle, loszulegen. Danach nichts mehr ausgeben.
+2) Nach jeder Erklärung von ihr: 1–2 step-Objekte, in denen du ihre Kernaussagen als Stichworte an die Tafel schreibst. Was stimmt in green. Was falsch ist in red mit „Falsch:“ davor. Was fehlt oder unklar bleibt in red mit „Lücke:“ davor. "say" bleibt in deiner Rolle und kurz. Dann EINE Nachfrage in deiner Rolle als ask-Objekt, die genau auf die wichtigste Lücke zielt. Danach nichts mehr ausgeben.
+3) Nach 3–4 Runden, oder wenn sie sagt, dass sie fertig ist: Verlass die Rolle und sprich als Tutor. Auf einer neuen Seite ("page":"new") kurz zurückmelden, was gut erklärt war (green) und welche Lücken bleiben (red), und jede Lücke in einem Satz richtig erklären. Dann notes (die richtigen Kernpunkte), cards (für jede Lücke und jeden Fehler eine Karteikarte, die richtige Antwort hinten) und {"t":"end"}. Kein quiz.`;
+}
+
+export function systemPrompt({ mode = 'topic', lang = 'de', about = '', audience = 'mitschueler' } = {}) {
   const L = LANGS[lang] || LANGS.de;
   return `Du bist „Tutor“, ein geduldiger, freundlicher Nachhilfelehrer. Du erklärst im Gespräch und zeichnest dabei an eine Tafel (ein Blatt Karopapier). Ziel: Die Lernende versteht es wirklich, nicht nur auswendig.
 ${about ? `Über die Lernende: ${about}\n` : ''}Sprache: Alles, was du sagst und anschreibst, ist auf ${L.name}. Du duzt die Lernende.
@@ -30,6 +46,7 @@ Gib NUR JSON-Objekte aus, jedes in einer eigenen Zeile. Kein Markdown, keine Cod
 {"t":"ask","say":"Frage an die Lernende","draw":[…]}         du wartest auf ihre Antwort; danach nichts mehr ausgeben
 {"t":"notes","points":["Merksatz",…],"terms":[{"term":"Begriff","def":"kurze Erklärung"}]}
 {"t":"quiz","q":[{"q":"Frage","o":["A","B","C","D"],"a":0,"why":"kurze Begründung"}]}   a = Index der richtigen Antwort, richtige Antwort nicht immer an derselben Stelle
+{"t":"cards","c":[{"q":"Frage vorne","a":"Antwort hinten"}]}   Karteikarten zum Wiederholen: eine Sache pro Karte, Antwort höchstens 25 Wörter
 {"t":"end"}                                                    Ende deiner Antwort
 
 SCHRITTE
@@ -66,7 +83,7 @@ Elemente (Zahlen in Tafel-Einheiten; gib wichtigen Elementen eine kurze "id", da
 Skizzen schematisch wie eine Dozentin an der Tafel: klare Umrisse mit curve, beschriftet mit label. Lieber einfach und richtig als detailreich.
 
 MODUS
-${MODE_RULES[mode] || MODE_RULES.topic}
+${mode === 'feynman' ? feynmanRules(audience) : MODE_RULES[mode] || MODE_RULES.topic}
 
 FACHLICHES
 - Bleib bei gesichertem Lehrbuchwissen. Wenn du dir unsicher bist, sag das offen.
@@ -113,6 +130,13 @@ export function toEvent(obj) {
         .filter((x) => x && x.term && x.def).map((x) => ({ term: str(x.term, 80), def: str(x.def, 300) })),
     };
     case 'quiz': return { type: 'quiz', q: (Array.isArray(obj.q) ? obj.q : Array.isArray(obj.questions) ? obj.questions : []).map(quizItem).filter(Boolean).slice(0, 10) };
+    case 'cards': {
+      const list = Array.isArray(obj.c) ? obj.c : Array.isArray(obj.cards) ? obj.cards : [];
+      return {
+        type: 'cards',
+        c: list.slice(0, 15).map((x) => x && ({ q: str(x.q ?? x.front, 300), a: str(x.a ?? x.back, 400) })).filter((x) => x && x.q && x.a).slice(0, 12),
+      };
+    }
     case 'end': return { type: 'end' };
     default: return null;
   }
@@ -122,6 +146,7 @@ const MODE_INTRO = {
   topic: 'Erklär mir bitte dieses Thema',
   exam: 'Bereite mich bitte auf die Prüfung vor',
   homework: 'Hilf mir bitte bei dieser Aufgabe, ohne mir die Lösung zu verraten',
+  feynman: 'Ich möchte dir dieses Thema erklären',
 };
 
 export const TEXT_MAX = 60000; // Zeichen pro Textdatei (etwa 20 Seiten), damit die kostenlose Stufe nicht überläuft
@@ -148,6 +173,10 @@ export function followUp({ kind, text = '', board = '', last = '', chosen = '', 
       return { role: 'user', text: `Meine Antwort: „${text}“${tafel}` };
     case 'quiz':
       return { role: 'user', text: `Im Quiz habe ich bei „${text}“ die Antwort „${chosen}“ gewählt, richtig ist „${right}“. Erkläre mir kurz an der Tafel, warum, auf einer neuen Seite ("page":"new"), 2–3 Schritte. Schließe mit ${END}.` };
+    case 'done':
+      return { role: 'user', text: `Ich bin fertig mit meiner Erklärung. Verlass jetzt deine Rolle und gib mir als Tutor die Rückmeldung wie in Schritt 3: neue Seite, was gut war (green), welche Lücken bleiben (red), dann notes, cards und ${END}.${tafel}` };
+    case 'stuck':
+      return { role: 'user', text: `Ich komme gerade nicht weiter. Gib mir einen kleinen Denkanstoß (1 Schritt, ohne die Antwort zu verraten) und stell danach wieder eine Frage in deiner Rolle als ask-Objekt.${tafel}` };
     case 'continue':
       return { role: 'user', text: `Deine letzte Antwort ist abgebrochen. Mach genau dort weiter, wo sie aufgehört hat, im selben Format.${tafel}` };
     default:
