@@ -25,18 +25,19 @@ export const routerStore = {
 };
 
 // ---------- IndexedDB ----------
-// lessons: komplette Lektionen · meta: nur Titel/Art/Datum für Listen (schnell) · blobs: Originaldateien · cards: Karteikarten
+// lessons: komplette Lektionen · meta: nur Titel/Art/Datum für Listen (schnell) · blobs: Originaldateien · cards: Karteikarten · plans: Prüfungspläne
 let dbp = null;
-const summary = (l) => ({ id: l.id, title: l.title, mode: l.mode, updated: l.updated, created: l.created, done: l.done, prompt: l.prompt });
+const summary = (l) => ({ id: l.id, title: l.title, mode: l.mode, updated: l.updated, created: l.created, done: l.done, prompt: l.prompt, subject: l.subject || '', plan: l.plan || null });
 function db() {
   if (dbp) return dbp;
   dbp = new Promise((res, rej) => {
-    const r = indexedDB.open('tutor', 4);
+    const r = indexedDB.open('tutor', 5);
     r.onupgradeneeded = (ev) => {
       const d = r.result;
       if (!d.objectStoreNames.contains('lessons')) d.createObjectStore('lessons', { keyPath: 'id' });
       if (!d.objectStoreNames.contains('blobs')) d.createObjectStore('blobs');
       if (!d.objectStoreNames.contains('cards')) d.createObjectStore('cards', { keyPath: 'id' });
+      if (!d.objectStoreNames.contains('plans')) d.createObjectStore('plans', { keyPath: 'id' });
       if (!d.objectStoreNames.contains('meta')) {
         const meta = d.createObjectStore('meta', { keyPath: 'id' });
         // vorhandene Lektionen einmalig in die Übersicht übernehmen
@@ -99,4 +100,13 @@ export const cards = {
     return tx('cards', 'readwrite', (t) => { const st = t.objectStore('cards'); for (const c of all) if (c.lesson === lessonId) st.delete(c.id); });
   },
   clear() { return tx('cards', 'readwrite', (t) => { t.objectStore('cards').clear(); }); },
+};
+
+// Prüfungspläne (siehe plan.js)
+export const plans = {
+  all() { return tx('plans', 'readonly', (t) => req(t.objectStore('plans').getAll())).then((x) => (x || []).sort((a, b) => (a.exam < b.exam ? -1 : 1))); },
+  get(id) { return tx('plans', 'readonly', (t) => req(t.objectStore('plans').get(id))); },
+  put(p) { const copy = structuredClone(p); return tx('plans', 'readwrite', (t) => { t.objectStore('plans').put(copy); }); },
+  remove(id) { return tx('plans', 'readwrite', (t) => { t.objectStore('plans').delete(id); }); },
+  clear() { return tx('plans', 'readwrite', (t) => { t.objectStore('plans').clear(); }); },
 };

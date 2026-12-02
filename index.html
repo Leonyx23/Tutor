@@ -35,9 +35,12 @@
   <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
   <symbol id="i-shrink" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
-  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
   <symbol id="i-speak" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></symbol>
+  <symbol id="i-cal" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-headphones" viewBox="0 0 24 24"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3.5" y="14" width="4" height="6.5" rx="1.5"/><rect x="16.5" y="14" width="4" height="6.5" rx="1.5"/></symbol>
   <symbol id="i-cards" viewBox="0 0 24 24"><rect x="3.5" y="7" width="13" height="13" rx="1.5"/><path d="M7.5 4h11.5a1.5 1.5 0 0 1 1.5 1.5V16"/></symbol>
 </svg>
 
@@ -47,6 +50,7 @@
     <header class="top">
       <span class="brand">Tutor</span>
       <span class="spacer"></span>
+      <button id="toPlan" class="icon-btn" type="button" aria-label="Prüfungen planen" title="Prüfungen planen"><svg class="ic"><use href="#i-cal"/></svg></button>
       <button id="toLessons" class="icon-btn" type="button" aria-label="Meine Lektionen" title="Meine Lektionen"><svg class="ic"><use href="#i-stack"/></svg></button>
       <button id="toSettings" class="icon-btn" type="button" aria-label="Einstellungen" title="Einstellungen"><svg class="ic"><use href="#i-gear"/></svg></button>
     </header>
@@ -55,6 +59,15 @@
       <svg id="heroInk" class="hero-ink" viewBox="0 0 800 150" role="img" aria-label="Wo hängst du fest?"></svg>
       <p class="hero-sub">Frag einfach. Ich erkläre es dir Schritt für Schritt und zeichne dabei mit.</p>
     </div>
+
+    <section id="planWrap" class="plan-strip" hidden>
+      <div class="ps-head">
+        <svg class="ic" aria-hidden="true"><use href="#i-cal"/></svg>
+        <p class="ps-text"><b id="psName"></b><span id="psWhen"></span></p>
+        <button id="psOpen" class="link" type="button">Ganzer Plan</button>
+      </div>
+      <ul id="psToday" class="ps-today"></ul>
+    </section>
 
     <section id="dueWrap" class="due" hidden>
       <svg class="ic" aria-hidden="true"><use href="#i-cards"/></svg>
@@ -68,6 +81,8 @@
       <button type="button" role="radio" class="mode" data-mode="homework" aria-checked="false"><b>Hausaufgabe</b><span>Hinweise statt fertiger Lösung</span></button>
       <button type="button" role="radio" class="mode" data-mode="feynman" aria-checked="false"><b>Erklären</b><span>Du erklärst, ich frage nach</span></button>
     </div>
+    <label id="listenRow" class="listen-row"><input type="checkbox" id="listenNew">
+      <span><b>Zum Anhören</b> – für unterwegs, ohne auf die Tafel zu schauen</span></label>
     <div id="audience" class="audience" role="radiogroup" aria-labelledby="audLabel" hidden>
       <span id="audLabel" class="muted">Wem erklärst du es?</span>
       <button type="button" role="radio" class="chip" data-aud="kind" aria-checked="false">einem Kind</button>
@@ -81,7 +96,7 @@
       <ul id="files" class="files" aria-label="Angehängte Dateien"></ul>
       <div class="composer-bar">
         <label class="tool" for="file" title="Foto, PDF oder Textdatei anhängen"><svg class="ic"><use href="#i-clip"/></svg><span class="tl">Datei</span></label>
-        <input type="file" id="file" class="vh" multiple accept="image/*,application/pdf,.pdf,.txt,.md,text/plain,text/markdown">
+        <input type="file" id="file" class="vh" multiple accept="image/*,application/pdf,.pdf,.txt,.md,text/plain,text/markdown,audio/*,video/*,.m4a,.mp3,.wav,.aac,.flac,.ogg,.mov,.mp4,.webm">
         <button type="button" id="micHome" class="tool" title="Diktieren" aria-label="Diktieren"><svg class="ic"><use href="#i-mic"/></svg><span class="tl">Sprechen</span></button>
         <span class="spacer"></span>
         <button type="submit" class="primary" id="start">Lektion starten</button>
@@ -153,6 +168,20 @@
     <div id="rvBody" class="rv-body"></div>
   </section>
 
+  <!-- ============ Prüfungen ============ -->
+  <section id="plan" class="view" hidden>
+    <header class="top">
+      <button id="planBack" class="icon-btn" type="button" aria-label="Zur Startseite"><svg class="ic"><use href="#i-back"/></svg></button>
+      <h1 class="ltitle">Prüfungen</h1>
+      <button id="planAdd" class="icon-btn" type="button" aria-label="Neue Prüfung eintragen" title="Neue Prüfung"><svg class="ic"><use href="#i-plus"/></svg></button>
+    </header>
+    <div id="planList" class="plan-list"></div>
+    <div id="planEmpty" class="empty" hidden>
+      <p>Trag deine nächste Prüfung ein. Ich schaue mir deine Unterlagen und Altklausuren an, schätze, welche Themen wahrscheinlich drankommen, und verteile die Lernsitzungen bis zum Termin.</p>
+      <button type="button" class="primary" id="planNew">Prüfung eintragen</button>
+    </div>
+  </section>
+
   <!-- ============ Meine Lektionen ============ -->
   <section id="list" class="view" hidden>
     <header class="top">
@@ -160,6 +189,7 @@
       <h1 class="ltitle">Meine Lektionen</h1>
       <span class="icon-btn" aria-hidden="true"></span>
     </header>
+    <div id="subjFilter" class="chips subj-filter" role="radiogroup" aria-label="Nach Fach filtern" hidden></div>
     <ul id="allList" class="lesson-list big"></ul>
     <div id="listEmpty" class="empty" hidden>
       <p>Hier landen deine Lektionen mit Tafelbild, Notizen und Quiz.</p>
@@ -222,7 +252,7 @@
 
     <fieldset>
       <legend>Daten</legend>
-      <button type="button" id="wipe" class="danger">Alle Lektionen und Karteikarten löschen</button>
+      <button type="button" id="wipe" class="danger">Alles löschen (Lektionen, Karteikarten, Prüfungspläne)</button>
     </fieldset>
   </form>
 </dialog>
@@ -250,10 +280,77 @@
     <button value="replay" type="submit">Von vorn abspielen</button>
     <button value="notes" type="submit">Notizen kopieren</button>
     <button value="cards" type="submit">Karteikarten üben</button>
+    <button value="listen" type="submit">Als Audio anhören</button>
+    <button value="subject" type="submit">Fach ändern</button>
     <button value="settings" type="submit">Einstellungen</button>
     <button value="delete" type="submit" class="danger-text">Lektion löschen</button>
     <p id="lInfo" class="hint"></p>
     <button value="close" type="submit" class="secondary">Schließen</button>
+  </form>
+</dialog>
+
+<!-- ============ Neue Prüfung ============ -->
+<dialog id="planDlg" class="sheet-dialog" aria-labelledby="pdHead">
+  <form class="dlg" id="planForm" autocomplete="off">
+    <header class="dlg-head"><h2 id="pdHead">Neue Prüfung</h2><button type="button" class="icon-btn" id="pdClose" aria-label="Schließen"><svg class="ic"><use href="#i-x"/></svg></button></header>
+    <label class="field"><span>Name</span><input id="pdName" required maxlength="60" placeholder="z. B. Anatomie-Klausur obere Extremität"></label>
+    <label class="field"><span>Datum</span><input id="pdDate" type="date" required></label>
+    <label class="field"><span>Fach (optional)</span><input id="pdSubject" list="subjList" maxlength="30" placeholder="z. B. Anatomie"></label>
+    <label class="field"><span>Was kommt dran? (optional, Stichworte)</span><textarea id="pdNotes" rows="3" placeholder="z. B. Schultergelenk, Plexus brachialis, Muskeln des Oberarms"></textarea></label>
+    <div class="field"><span>Unterlagen (optional): Skript, Altklausuren, Mitschnitte, YouTube-Links ins Stichwortfeld</span>
+      <ul id="pdFiles" class="files" aria-label="Angehängte Unterlagen"></ul>
+      <label class="tool pd-tool" for="pdFile"><svg class="ic"><use href="#i-clip"/></svg><span>Dateien anhängen</span></label>
+      <input type="file" id="pdFile" class="vh" multiple accept="image/*,application/pdf,.pdf,.txt,.md,text/plain,text/markdown,audio/*,video/*,.m4a,.mp3,.wav,.aac,.flac,.ogg,.mov,.mp4,.webm">
+    </div>
+    <div class="field"><span id="pdPerLabel">Lernsitzungen pro Tag (je etwa 20 Minuten)</span>
+      <div class="chips" role="radiogroup" aria-labelledby="pdPerLabel">
+        <button type="button" class="chip" role="radio" data-per="1" aria-checked="false">1</button>
+        <button type="button" class="chip" role="radio" data-per="2" aria-checked="true">2</button>
+        <button type="button" class="chip" role="radio" data-per="3" aria-checked="false">3</button>
+      </div>
+    </div>
+    <p class="hint">Gemini schaut sich die Unterlagen an und schätzt die wahrscheinlichen Themen. Das ist eine Schätzung, keine Garantie.</p>
+    <div class="row end"><button type="submit" class="primary" id="pdGo">Plan erstellen</button></div>
+  </form>
+</dialog>
+
+<!-- ============ Hörfassung ============ -->
+<dialog id="listenDlg" class="sheet-dialog small" aria-labelledby="lsHead">
+  <form method="dialog" class="dlg">
+    <header class="dlg-head"><h2 id="lsHead">Anhören</h2><button class="icon-btn" value="close" aria-label="Schließen"><svg class="ic"><use href="#i-x"/></svg></button></header>
+    <p id="lsTitle" class="ls-title"></p>
+    <div id="lsMake" hidden>
+      <p id="lsMakeText" class="hint"></p>
+      <div class="bar"><span id="lsBar"></span></div>
+    </div>
+    <div id="lsPlay" hidden>
+      <audio id="lsAudio" controls preload="auto"></audio>
+      <p id="lsInfo" class="hint"></p>
+      <div class="row end"><a id="lsSave" class="secondary btn-like" download>Als Datei speichern</a></div>
+    </div>
+    <div id="lsNoVoice" hidden>
+      <p class="hint" id="lsNoVoiceText"></p>
+      <p class="hint" id="lsLiveNow" hidden></p>
+      <div class="row end">
+        <button type="button" class="secondary" id="lsSettings">Stimme wählen</button>
+        <button type="button" class="primary" id="lsLive">Live vorlesen</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<!-- ============ Fach einer Lektion ============ -->
+<dialog id="subjDlg" class="sheet-dialog small" aria-labelledby="subjTitle">
+  <form method="dialog" class="dlg">
+    <header class="dlg-head"><h2 id="subjTitle">Fach</h2></header>
+    <label class="field"><span>Zu welchem Fach gehört die Lektion?</span>
+      <input id="subjInput" list="subjList" maxlength="30" autocomplete="off" placeholder="z. B. Anatomie">
+    </label>
+    <datalist id="subjList"></datalist>
+    <div class="row end">
+      <button value="cancel" type="submit" class="secondary">Abbrechen</button>
+      <button value="ok" type="submit" class="primary">Speichern</button>
+    </div>
   </form>
 </dialog>
 

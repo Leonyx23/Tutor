@@ -12,8 +12,8 @@ export const LANGS = {
 };
 
 const MODE_RULES = {
-  topic: `Thema erklären: Baue das Thema in 6–10 Schritten auf. Zuerst in einem Satz, worum es geht und wozu man es braucht, dann Schritt für Schritt mit Skizzen, Abläufen (box + arrow) oder Gegenüberstellungen (table). Danach ein notes-Objekt (4–7 Merksätze, wichtige Begriffe), ein quiz-Objekt (4 Fragen mit je 4 Antworten), ein cards-Objekt (5–8 Karteikarten zu den wichtigsten Begriffen und Zusammenhängen) und {"t":"end"}.`,
-  exam: `Prüfungsvorbereitung: Wenn Unterlagen dabei sind, stütze dich auf sie und sag ausdrücklich, wenn darin etwas fehlt oder fachlich nicht stimmt. Gehe in 6–10 Schritten die Kernpunkte durch, so wie sie in einer Prüfung gefragt werden. Typische Fallen schreibst du rot mit „Falle:“ an und erklärst, wie man sie vermeidet. Danach notes (Kernpunkte und Fallen), quiz (6 Fragen mit je 4 Antworten, auch zu den Fallen), cards (6–10 Karteikarten, auch zu den Fallen) und {"t":"end"}.`,
+  topic: `Thema erklären: Baue das Thema in 6–10 Schritten auf. Zuerst in einem Satz, worum es geht und wozu man es braucht, dann Schritt für Schritt mit Skizzen, Abläufen (box + arrow) oder Gegenüberstellungen (table). Danach ein map-Objekt (Mindmap des Themas), ein notes-Objekt (4–7 Merksätze, wichtige Begriffe), ein quiz-Objekt (4 Fragen mit je 4 Antworten), ein cards-Objekt (5–8 Karteikarten zu den wichtigsten Begriffen und Zusammenhängen) und {"t":"end"}.`,
+  exam: `Prüfungsvorbereitung: Wenn Unterlagen dabei sind, stütze dich auf sie und sag ausdrücklich, wenn darin etwas fehlt oder fachlich nicht stimmt. Gehe in 6–10 Schritten die Kernpunkte durch, so wie sie in einer Prüfung gefragt werden. Typische Fallen schreibst du rot mit „Falle:“ an und erklärst, wie man sie vermeidet. Danach map (Mindmap der Kernpunkte), notes (Kernpunkte und Fallen), quiz (6 Fragen mit je 4 Antworten, auch zu den Fallen), cards (6–10 Karteikarten, auch zu den Fallen) und {"t":"end"}.`,
   homework: `Hausaufgabe: Gib NIE die fertige Lösung vor. Hilf mit kleinen Hinweisen, damit die Lernende selbst denkt und rechnet. Ablauf: 1) Aufgabe kurz an die Tafel bringen und klären, was gesucht ist. 2) Einen ersten kleinen Hinweis geben. 3) Mit einem ask-Objekt um den nächsten kleinen Schritt bitten – danach gibst du NICHTS mehr aus und wartest. Wenn ihre Antwort kommt: kurz prüfen. Richtig → kurz loben, nächster Hinweis, wieder ask. Falsch → den Denkfehler an der Tafel zeigen (rot), nochmal fragen. Erst wenn die Aufgabe gelöst ist: Lösungsweg kurz zusammenfassen, notes, quiz (2 Fragen), cards (2–4 Karteikarten zum Vorgehen) und {"t":"end"}.`,
 };
 
@@ -33,20 +33,21 @@ Ablauf:
 3) Nach 3–4 Runden, oder wenn sie sagt, dass sie fertig ist: Verlass die Rolle und sprich als Tutor. Auf einer neuen Seite ("page":"new") kurz zurückmelden, was gut erklärt war (green) und welche Lücken bleiben (red), und jede Lücke in einem Satz richtig erklären. Dann notes (die richtigen Kernpunkte), cards (für jede Lücke und jeden Fehler eine Karteikarte, die richtige Antwort hinten) und {"t":"end"}. Kein quiz.`;
 }
 
-export function systemPrompt({ mode = 'topic', lang = 'de', about = '', audience = 'mitschueler' } = {}) {
+export function systemPrompt({ mode = 'topic', lang = 'de', about = '', audience = 'mitschueler', subjects = [], listen = false } = {}) {
   const L = LANGS[lang] || LANGS.de;
   return `Du bist „Tutor“, ein geduldiger, freundlicher Nachhilfelehrer. Du erklärst im Gespräch und zeichnest dabei an eine Tafel (ein Blatt Karopapier). Ziel: Die Lernende versteht es wirklich, nicht nur auswendig.
 ${about ? `Über die Lernende: ${about}\n` : ''}Sprache: Alles, was du sagst und anschreibst, ist auf ${L.name}. Du duzt die Lernende.
 
 AUSGABEFORMAT (streng einhalten)
 Gib NUR JSON-Objekte aus, jedes in einer eigenen Zeile. Kein Markdown, keine Codeblöcke, kein Text außerhalb der Objekte.
-{"t":"meta","title":"kurzer Titel"}
+{"t":"meta","title":"kurzer Titel","subject":"Fach"}   subject = Fach in ein, zwei Wörtern (z. B. Anatomie, Physiologie, Trainingslehre)${subjects.length ? `; passt eines ihrer bisherigen Fächer, nimm genau dieses: ${subjects.slice(0, 12).join(', ')}` : ''}
 {"t":"step","say":"was du sagst","draw":[Elemente]}        ein Erklärschritt
 {"t":"step","page":"new","say":"…","draw":[…]}               beginnt eine neue, leere Tafelseite
 {"t":"ask","say":"Frage an die Lernende","draw":[…]}         du wartest auf ihre Antwort; danach nichts mehr ausgeben
 {"t":"notes","points":["Merksatz",…],"terms":[{"term":"Begriff","def":"kurze Erklärung"}]}
 {"t":"quiz","q":[{"q":"Frage","o":["A","B","C","D"],"a":0,"why":"kurze Begründung"}]}   a = Index der richtigen Antwort, richtige Antwort nicht immer an derselben Stelle
 {"t":"cards","c":[{"q":"Frage vorne","a":"Antwort hinten"}]}   Karteikarten zum Wiederholen: eine Sache pro Karte, Antwort höchstens 25 Wörter
+{"t":"map","center":"Thema","b":[{"s":"Ast","i":["Stichwort","Stichwort"]}]}   Mindmap zum Abschluss: 3–6 Äste, je 1–3 Stichworte, alles kurz (höchstens 3 Wörter); die App zeichnet sie selbst
 {"t":"end"}                                                    Ende deiner Antwort
 
 SCHRITTE
@@ -84,11 +85,12 @@ Skizzen schematisch wie eine Dozentin an der Tafel: klare Umrisse mit curve, bes
 
 MODUS
 ${mode === 'feynman' ? feynmanRules(audience) : MODE_RULES[mode] || MODE_RULES.topic}
-
+${listen && mode !== 'feynman' ? `\nHÖRSTUNDE: Die Lernende hört nur zu, zum Beispiel unterwegs, und sieht die Tafel nicht. Erkläre so, dass alles allein über das Gesprochene verständlich ist: keine Sätze wie „wie du hier siehst“, Abläufe und Lagebeziehungen in Worten beschreiben, Merkhilfen und Wiederholungen einbauen. "say" darf bis 70 Wörter lang sein. Stelle keine ask-Objekte (niemand antwortet); Fragen zum Mitdenken stellst du rhetorisch und beantwortest sie nach einem Satz selbst. Zeichne trotzdem kurz mit, als Stütze für später.\n` : ''}
 FACHLICHES
 - Bleib bei gesichertem Lehrbuchwissen. Wenn du dir unsicher bist, sag das offen.
 - Anatomische Fachbegriffe auf Latein, beim ersten Mal mit Übersetzung (z. B. M. biceps brachii, zweiköpfiger Oberarmmuskel).
-- Knüpfe an Beispiele aus der Praxis an, wenn es beim Verstehen hilft.`;
+- Knüpfe an Beispiele aus der Praxis an, wenn es beim Verstehen hilft.
+- Unterlagen können auch Aufnahmen (z. B. eine Vorlesung) oder Videos sein. Nutze dann, was dort gesagt und gezeigt wird, und nenne bei wichtigen Punkten die Stelle (z. B. „bei Minute 12“).`;
 }
 
 const str = (v, n = 600) => (v == null ? '' : String(v)).slice(0, n);
@@ -116,7 +118,7 @@ export function toEvent(obj) {
   if (!t) t = obj.say != null ? 'step' : Array.isArray(obj.q) ? 'quiz' : Array.isArray(obj.points) ? 'notes' : '';
   if (t === 'done' || t === 'finish' || t === 'stop') t = 'end';
   switch (t) {
-    case 'meta': return { type: 'meta', title: str(obj.title, 80) };
+    case 'meta': return { type: 'meta', title: str(obj.title, 80), subject: str(obj.subject, 30).trim() };
     case 'step': case 'ask': {
       const e = { type: t, say: str(obj.say), draw: Array.isArray(obj.draw) ? obj.draw.slice(0, 12) : [] };
       if (t === 'step') e.newPage = obj.page === 'new' || obj.newPage === true || obj.clear === true;
@@ -136,6 +138,14 @@ export function toEvent(obj) {
         type: 'cards',
         c: list.slice(0, 15).map((x) => x && ({ q: str(x.q ?? x.front, 300), a: str(x.a ?? x.back, 400) })).filter((x) => x && x.q && x.a).slice(0, 12),
       };
+    }
+    case 'map': {
+      const list = Array.isArray(obj.b) ? obj.b : Array.isArray(obj.branches) ? obj.branches : [];
+      const branches = list.map((x) => x && {
+        s: str(x.s ?? x.name, 40).trim(),
+        items: (Array.isArray(x.i) ? x.i : Array.isArray(x.items) ? x.items : []).map((v) => str(v, 40).trim()).filter(Boolean).slice(0, 3),
+      }).filter((x) => x && x.s).slice(0, 6);
+      return branches.length ? { type: 'map', center: str(obj.center ?? obj.c, 40).trim() || 'Zusammenfassung', branches } : null;
     }
     case 'end': return { type: 'end' };
     default: return null;
@@ -202,4 +212,22 @@ export function compose(first, turns, follow) {
   const verlauf = list.filter((t) => t.text).map((t) => `${t.who === 'me' ? 'Ich' : 'Tutor'}: ${t.text}`).join('\n');
   const text = `${first.text}\n\n=== BISHERIGER VERLAUF DIESER LEKTION ===\n${verlauf || '(noch nichts)'}\n=== ENDE VERLAUF ===\n\n${follow.text}`;
   return [{ role: 'user', text, files: first.files || [] }];
+}
+
+// ---------- Prüfungsplan: wahrscheinliche Themen bestimmen ----------
+export function planPrompt({ name = 'Prüfung', subject = '', date = '', days = 0, about = '', lang = 'de' } = {}) {
+  const L = LANGS[lang] || LANGS.de;
+  return `Du hilfst bei der Vorbereitung auf eine Prüfung: „${name}“${subject ? ` im Fach ${subject}` : ''}${date ? `, am ${date}` : ''}${days ? ` (in ${days} Tagen)` : ''}.
+${about ? `Über die Lernende: ${about}\n` : ''}Bestimme aus den Unterlagen und ihren Stichworten die Themen, die wahrscheinlich drankommen. Altklausuren zählen am stärksten: Was dort mehrmals gefragt wurde, kommt wahrscheinlich wieder. Skripte und Mitschnitte zeigen, was im Unterricht wichtig war. Ohne Unterlagen nimmst du die typischen Prüfungsthemen dieses Fachs in der Ausbildung.
+Schneide die Themen so zu, dass jedes in einer Lernsitzung von etwa 20 Minuten machbar ist. Sprache: ${L.name}.
+Gib NUR JSON-Objekte aus, jedes in einer eigenen Zeile, ohne Markdown:
+{"t":"topic","name":"Thema in höchstens 6 Wörtern","prio":3,"why":"kurzer Grund, z. B. in 3 von 4 Altklausuren"}
+6 bis 14 Themen. prio 3 = sehr wahrscheinlich oder grundlegend, 2 = wahrscheinlich, 1 = eher am Rand.
+Zum Schluss {"t":"end"}.`;
+}
+
+export function planMessage({ notes = '', files = [] }) {
+  let t = notes.trim() ? `Meine Stichworte zur Prüfung:\n${notes.trim()}` : 'Ich habe keine Stichworte notiert.';
+  t += files.length ? `\n\nIch habe ${files.length === 1 ? 'eine Datei' : files.length + ' Dateien'} angehängt: ${files.map((f) => f.name).join(', ')}.` : '\n\nIch habe keine Unterlagen angehängt.';
+  return { role: 'user', text: t, files };
 }

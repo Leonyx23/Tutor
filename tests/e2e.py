@@ -1,5 +1,7 @@
 """Browser-Test mit nachgebauter Gemini-/Groq-API. Aufruf: python3 tests/e2e.py [ausgabeordner]"""
 import json, sys, subprocess, time, os, socket
+from datetime import datetime, timedelta
+from urllib.parse import urlparse, parse_qs
 from playwright.sync_api import sync_playwright
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -15,6 +17,20 @@ LESSON = [
  {"t":"notes","points":["Venen haben Klappen, die einen Rückfluss verhindern.","Kontrahierende Muskeln drücken die tiefen Venen zusammen."],"terms":[{"term":"Muskelpumpe","def":"Rückfluss des venösen Blutes durch Muskelkontraktion"}]},
  {"t":"quiz","q":[{"q":"Was verhindert den Rückfluss in den Beinvenen?","o":["Venenklappen","Arterien","Lymphknoten","Sehnen"],"a":0,"why":"Die Klappen schließen, sobald das Blut zurückfließen will."},{"q":"Wann arbeitet die Muskelpumpe am wenigsten?","o":["Beim Gehen","Beim Radfahren","Beim langen Stehen","Beim Treppensteigen"],"a":2,"why":"Ohne Muskelarbeit fehlt der Druck auf die Venen."}]},
  {"t":"cards","c":[{"q":"Wozu dienen die Venenklappen?","a":"Sie lassen das Blut nur Richtung Herz fließen."},{"q":"Was macht ein Muskel bei der Muskelpumpe mit der Vene?","a":"Er wird beim Anspannen dicker und drückt die Vene zusammen."}]},
+ {"t":"end"},
+]
+LESSON_MAP = [
+ {"t":"meta","title":"Das Schultergelenk","subject":"Anatomie"},
+ {"t":"step","say":"Das Schultergelenk ist ein Kugelgelenk.","draw":[{"k":"text","x":40,"y":60,"s":"Schultergelenk","size":40}]},
+ {"t":"map","center":"Schultergelenk","b":[{"s":"Knochen","i":["Humeruskopf","Cavitas glenoidalis"]},{"s":"Bänder","i":["Lig. coracohumerale"]},{"s":"Muskeln","i":["Rotatorenmanschette","M. deltoideus","M. biceps brachii"]},{"s":"Bewegungen","i":["Abduktion","Rotation"]},{"s":"Stabilität","i":["muskulär geführt"]}]},
+ {"t":"notes","points":["Kugelgelenk mit großer Beweglichkeit."],"terms":[{"term":"Cavitas glenoidalis","def":"Gelenkpfanne"}]},
+ {"t":"quiz","q":[{"q":"Welcher Gelenktyp ist das Schultergelenk?","o":["Kugelgelenk","Scharniergelenk"],"a":0,"why":"Es bewegt sich um drei Achsen."}]},
+ {"t":"end"},
+]
+PLAN_TOPICS = [
+ {"t":"topic","name":"Plexus brachialis","prio":3,"why":"in 3 von 4 Altklausuren"},
+ {"t":"topic","name":"Rotatorenmanschette","prio":2,"why":"im Skript ausführlich"},
+ {"t":"topic","name":"Oberarmmuskeln","prio":1,"why":"eher Randthema"},
  {"t":"end"},
 ]
 FEY_START = [
@@ -98,6 +114,14 @@ def handle_gemini(route):
     calls.setdefault("bodies", []).append(body)
     if 'PROSA' in body:
         return route.fulfill(status=200, headers={'content-type': 'text/event-stream'}, body="data: " + json.dumps({"candidates": [{"content": {"parts": [{"text": "Das ist eine Antwort ganz ohne Tafelformat."}]}}]}) + "\n\n")
+    if 'Bestimme aus den Unterlagen' in body:
+        if 'Fehlertest' in body:
+            return route.fulfill(status=503, content_type='application/json', body=json.dumps({"error": {"code": 503, "status": "UNAVAILABLE", "message": "The model is overloaded."}}))
+        return route.fulfill(status=200, headers={'content-type': 'text/event-stream'}, body=sse_gemini(PLAN_TOPICS))
+    if '"fileUri":"https://www.youtube.com/watch?v=xxxxxxxxxxx"' in body:
+        return route.fulfill(status=403, content_type='application/json', body=json.dumps({"error": {"code": 403, "status": "PERMISSION_DENIED", "message": "The caller does not have permission"}}))
+    if 'Schultergelenk' in body:
+        return route.fulfill(status=200, headers={'content-type': 'text/event-stream'}, body=sse_gemini(LESSON_MAP))
     if 'Ich möchte dir dieses Thema erklären' in body:
         objs = FEY_END if 'Ich bin fertig mit meiner Erklärung' in body else FEY_NEXT if 'Meine Antwort' in body else FEY_START
     elif 'Meine Antwort' in body: objs = HW_NEXT
@@ -401,6 +425,132 @@ try:
         check(not errs, f'Karten/Erklären: keine Seitenfehler {errs[:3]}')
         ctx.close()
 
+        # Fächer, Mindmap, Aufnahmen und YouTube, Hörstunde, Prüfungsplan
+        IDB_GET = lambda store: "new Promise(r => { const q = indexedDB.open('tutor'); q.onsuccess = () => { const t = q.result.transaction('%s').objectStore('%s').getAll(); t.onsuccess = () => r(t.result); }; })" % (store, store)
+        up2 = {"types": []}
+        CORS = {'access-control-allow-origin': '*', 'access-control-allow-headers': '*'}
+        def up2_start(route):
+            if route.request.method != 'POST': return route.fulfill(status=204, headers=CORS)
+            ct = route.request.headers.get('x-goog-upload-header-content-type', '')
+            up2["types"].append(ct)
+            route.fulfill(status=200, headers={**CORS, 'content-type': 'application/json', 'access-control-expose-headers': 'x-goog-upload-url',
+                'x-goog-upload-url': f'https://generativelanguage.googleapis.com/upload/v1beta/files?upload_id=u{len(up2["types"])}&ct={ct}'}, body='{}')
+        def up2_bytes(route):
+            if route.request.method != 'POST': return route.fulfill(status=204, headers=CORS)
+            q = parse_qs(urlparse(route.request.url).query)
+            ct = q.get('ct', ['application/pdf'])[0]; n = q.get('upload_id', ['u0'])[0]
+            route.fulfill(status=200, headers={**CORS, 'content-type': 'application/json'}, body=json.dumps({"file": {"name": f"files/{n}", "uri": f"https://generativelanguage.googleapis.com/v1beta/files/{n}", "mimeType": ct, "state": "ACTIVE", "expirationTime": "2099-01-01T00:00:00Z"}}))
+        ctx = b.new_context(viewport={'width': 1180, 'height': 820})
+        page = ctx.new_page()
+        errs = []
+        page.on('pageerror', lambda e: errs.append(str(e)))
+        page.on('dialog', lambda d: d.accept())
+        page.route('**/upload/v1beta/files**', lambda r: up2_bytes(r) if 'upload_id=' in r.request.url else up2_start(r))
+        page.route('**/generativelanguage.googleapis.com/v1beta/**', handle_gemini)
+        page.goto(BASE)
+        page.evaluate("localStorage.setItem('tutor.settings', JSON.stringify({geminiKey:'G', voice:false, rate:1.5, speed:2}))")
+        page.reload(); page.wait_for_timeout(600)
+        # Mindmap als letzte Seite, Fach vom Modell
+        page.fill('#q', 'Wie ist das Schultergelenk aufgebaut?'); page.click('#start')
+        page.wait_for_selector('.card.notes', timeout=40000)
+        mm = page.evaluate("""() => { const els = [...document.querySelectorAll('#board .page:not([hidden]) g.el[data-id^="mm"]')];
+          const r = els.filter((g) => !g.classList.contains('k-line')).map((g) => g.getBBox()); let bad = 0;
+          for (let i = 0; i < r.length; i++) for (let j = i + 1; j < r.length; j++) { const a = r[i], b = r[j];
+            if (a.x < b.x + b.width - 1 && b.x < a.x + a.width - 1 && a.y < b.y + b.height - 1 && b.y < a.y + a.height - 1) bad++; }
+          return { n: els.length, bad, out: r.filter((b) => b.x < 0 || b.y < 0 || b.x + b.width > 800 || b.y + b.height > 600).length }; }""")
+        check(mm['n'] >= 15 and mm['bad'] == 0 and mm['out'] == 0, f'Mindmap: eigene Seite, nichts überlappt, alles auf der Tafel ({mm})')
+        page.screenshot(path=f'{OUT}/mindmap.png')
+        page.click('#pgPrev'); page.click('text=Mindmap ansehen'); page.wait_for_timeout(300)
+        check(page.locator('#board .page:not([hidden]) g.el[data-id="mmc"]').count() == 1, 'Mindmap: Knopf in den Notizen springt zur Mindmap')
+        check(page.evaluate(IDB_GET('lessons'))[0].get('subject') == 'Anatomie', 'Fach: vom Modell übernommen')
+        page.click('#lMenuBtn'); page.click('#lMenu button[value=subject]')
+        page.fill('#subjInput', 'Physiologie'); page.click('#subjDlg button[value=ok]'); page.wait_for_timeout(500)
+        check(page.evaluate(IDB_GET('lessons'))[0].get('subject') == 'Physiologie', 'Fach: im Lektionsmenü geändert')
+        # Aufnahme (m4a vom iPhone) und YouTube-Link als Unterlagen
+        page.goto(BASE + '#/'); page.wait_for_timeout(400)
+        page.click('.mode[data-mode=exam]')
+        page.set_input_files('#file', files=[{"name": "Vorlesung.m4a", "mimeType": "audio/x-m4a", "buffer": b'\x00' * 4000}])
+        page.wait_for_selector('#files li')
+        page.fill('#q', 'Fass das zusammen')
+        page.evaluate("""() => { const q = document.getElementById('q'); q.value += ' https://youtu.be/dQw4w9WgXcQ?t=10';
+          q.dispatchEvent(new InputEvent('input', { inputType: 'insertFromPaste', bubbles: true })); }""")
+        check('YouTube-Video' in page.inner_text('#files') and 'youtu' not in page.input_value('#q'), 'YouTube-Link wird beim Einfügen zum Anhang')
+        page.screenshot(path=f'{OUT}/unterlagen.png')
+        page.click('#start'); page.wait_for_selector('.msg.tutor', timeout=30000)
+        last = calls["bodies"][-1]
+        check('audio/aac' in up2["types"], f'Aufnahme: als audio/aac hochgeladen ({up2["types"]})')
+        check('"fileData":{"fileUri":"https://www.youtube.com/watch?v=dQw4w9WgXcQ"}' in last and '"mimeType":"audio/aac"' in last, 'Aufnahme und YouTube-Link gehen an Gemini')
+        check('MEDIA_RESOLUTION_LOW' in last and 'bei Minute' in last, 'Video: geringe Auflösung, Stellen mit Minute')
+        page.wait_for_selector('.card.quiz', timeout=30000)
+        # privates YouTube-Video: Hinweis, weiter ohne Video, kein Modell gesperrt
+        page.goto(BASE + '#/'); page.wait_for_timeout(300)
+        page.fill('#q', 'https://www.youtube.com/watch?v=xxxxxxxxxxx erklär das'); page.click('#start')
+        page.wait_for_selector('text=konnte das YouTube-Video nicht öffnen', timeout=20000)
+        check(page.evaluate("JSON.parse(localStorage.getItem('tutor.router') || '{}').block") in (None, {}), 'Privates Video: kein Modell gesperrt')
+        page.click('text=Ohne das Video weiter'); page.wait_for_selector('.msg.tutor', timeout=20000)
+        check('watch?v=xxxxxxxxxxx"' not in calls["bodies"][-1], 'Privates Video: weiter ohne das Video')
+        # Hörstunde: neue Lektion zum Anhören; Hörfassung ohne natürliche Stimme → live vorlesen
+        page.goto(BASE + '#/'); page.wait_for_timeout(300)
+        page.click('.mode[data-mode=topic]'); page.check('#listenNew')
+        page.fill('#q', 'Muskelpumpe zum Anhören'); page.click('#start')
+        page.wait_for_selector('text=Die Hörstunde ist fertig', timeout=40000)
+        check('HÖRSTUNDE' in calls["bodies"][-1], 'Zum Anhören: Auftrag ohne Tafelbezug, ohne Wartefragen')
+        page.click('.msg.sys button:has-text("Als Audio anhören")')
+        page.wait_for_selector('#lsNoVoice:not([hidden])')
+        check('Kerstin oder Thorsten' in page.inner_text('#lsNoVoiceText'), 'Hörfassung ohne natürliche Stimme: Hinweis')
+        page.click('#lsLive'); page.wait_for_selector('#lsLiveNow:not([hidden])', timeout=5000)
+        check(len(page.inner_text('#lsLiveNow')) > 5, 'Live vorlesen zeigt, was gerade gesprochen wird')
+        page.click('#listenDlg button[value=close]'); page.wait_for_timeout(200)
+        page.goto(BASE + '#/'); page.wait_for_timeout(300); page.uncheck('#listenNew')
+        # Prüfungsplan
+        page.click('#toPlan'); page.wait_for_selector('#plan:not([hidden])')
+        check(page.is_visible('#planEmpty'), 'Plan: leere Ansicht mit Hinweis')
+        page.click('#planNew')
+        exam = (datetime.now() - timedelta(hours=4) + timedelta(days=10)).strftime('%Y-%m-%d')
+        page.fill('#pdName', 'Anatomie-Klausur'); page.fill('#pdDate', exam); page.fill('#pdSubject', 'Anatomie')
+        page.fill('#pdNotes', 'Schulter, Plexus brachialis')
+        page.set_input_files('#pdFile', files=[{"name": "altklausur.pdf", "mimeType": "application/pdf", "buffer": b'%PDF-1.4\n' + b'0' * 3000}])
+        page.wait_for_selector('#pdFiles li')
+        page.screenshot(path=f'{OUT}/plan-neu.png')
+        page.click('#pdGo')
+        page.wait_for_selector('.plan-card .ps-today .plan-item', timeout=30000)
+        pbody = [x for x in calls['bodies'] if 'Bestimme aus den Unterlagen' in x][-1]
+        check('Anatomie-Klausur' in pbody and 'Schulter, Plexus brachialis' in pbody and '"mimeType":"application/pdf"' in pbody, 'Plan: Auftrag mit Stichworten und Altklausur an Gemini')
+        first = page.inner_text('.plan-card .ps-today .plan-item >> nth=0')
+        check('Plexus brachialis' in first, f'Plan: wichtigstes Thema zuerst ({first})')
+        page.click('.plan-card summary:has-text("Ganzer Plan")'); page.click('.plan-card summary:has-text("Wahrscheinliche Themen")')
+        check('Generalprobe' in page.inner_text('.pc-days') and 'in 3 von 4 Altklausuren' in page.inner_text('.pc-topics'), 'Plan: Generalprobe am Ende, Themen mit Begründung')
+        page.screenshot(path=f'{OUT}/plan.png', full_page=True)
+        page.click('#planBack'); page.wait_for_selector('#planWrap:not([hidden])')
+        check('Anatomie-Klausur' in page.inner_text('#planWrap') and 'Plexus brachialis' in page.inner_text('#psToday'), 'Startseite: was heute im Plan dran ist')
+        page.screenshot(path=f'{OUT}/plan-start.png')
+        page.click('#psToday .plan-item >> nth=0')
+        page.wait_for_selector('text=Im Prüfungsplan', timeout=40000)
+        lb = [x for x in calls['bodies'] if 'Prüfungsplan für' in x][-1]
+        check('Prüfungsplan für „Anatomie-Klausur“' in lb and 'files/u' in lb and up2["types"].count('application/pdf') == 1, 'Plan-Lektion: mit Altklausur, ohne erneutes Hochladen')
+        pl = page.evaluate(IDB_GET('plans'))[0]
+        done = [i for d in pl['days'] for i in d['items'] if i['done']]
+        check(len(done) == 1 and done[0]['topic'] == 'Plexus brachialis' and done[0].get('lesson'), 'Plan: Sitzung nach der Lektion abgehakt')
+        page.click('#lMenuBtn'); page.click('#lMenu button[value=delete]'); page.wait_for_timeout(500)
+        fid = pl['files'][0]['id']
+        kept = page.evaluate("new Promise(r => { const q = indexedDB.open('tutor'); q.onsuccess = () => { const t = q.result.transaction('blobs').objectStore('blobs').get('%s'); t.onsuccess = () => r(!!t.result); }; })" % fid)
+        check(kept, 'Lektion löschen: Unterlagen des Plans bleiben')
+        page.evaluate("""new Promise(r => { const q = indexedDB.open('tutor'); q.onsuccess = () => { const st = q.result.transaction('plans', 'readwrite').objectStore('plans');
+          st.getAll().onsuccess = (e) => { const p = e.target.result[0]; const sh = (d) => new Date(Date.parse(d + 'T12:00:00Z') - 3 * 86400e3).toISOString().slice(0, 10);
+            p.days.forEach((d) => { if (!d.items.some((i) => i.kind === 'exam')) d.date = sh(d.date); }); st.put(p); st.transaction.oncomplete = r; }; }; })""")
+        page.goto(BASE + '#/plan'); page.wait_for_selector('.plan-card .ps-today')
+        check(page.locator('text=Verpasstes neu verteilen').count() == 1 and ', von ' in page.inner_text('.plan-card'), 'Plan: verpasste Sitzungen markiert, Knopf zum Neuverteilen')
+        page.click('text=Verpasstes neu verteilen'); page.wait_for_timeout(500)
+        check(', von ' not in page.inner_text('.plan-card'), 'Plan: neu verteilt ab heute')
+        # Gemini antwortet nicht: aus eigenen Stichworten planen
+        page.click('#planAdd'); page.fill('#pdName', 'Fehlertest'); page.fill('#pdDate', exam); page.fill('#pdNotes', 'Herz\nKreislauf')
+        page.click('#pdGo')
+        page.wait_for_selector('.pc-error', timeout=30000)
+        page.click('text=Nur mit meinen Stichworten planen'); page.wait_for_timeout(500)
+        check(page.locator('.plan-card .ps-today').count() == 2 and 'Herz' in page.inner_text('#planList'), 'Plan ohne Gemini: aus den eigenen Stichworten')
+        check(not errs, f'Neue Funktionen: keine Seitenfehler {errs[:3]}')
+        ctx.close()
+
         # Wiedergabe: Weggewischtes bleibt weg
         ctx = b.new_context(viewport={'width': 600, 'height': 600})
         page = ctx.new_page()
@@ -559,6 +709,19 @@ try:
         check(mouth >= 4, f'Avatar bewegt beim Sprechen den Mund ({mouth}-mal auf)')
         check(blink >= 1, f'Avatar blinzelt ({blink}-mal)')
         page.screenshot(path=f'{OUT}/stimme-lektion.png')
+        # Hörfassung als Audiodatei mit der echten Stimme
+        page.click('.card.notes button:has-text("Als Audio anhören")')
+        page.wait_for_selector('#lsPlay:not([hidden])', timeout=120000)
+        info = page.evaluate("""() => new Promise((r) => { const a = document.getElementById('lsAudio');
+          const go = () => r({ d: a.duration, src: a.src.slice(0, 5), dl: document.getElementById('lsSave').download, ms: navigator.mediaSession?.metadata?.title || '' });
+          if (a.readyState >= 1) go(); else a.addEventListener('loadedmetadata', go, { once: true }); })""")
+        check(info['src'] == 'blob:' and info['d'] > 10 and info['dl'].endswith('.wav'), f'Hörfassung: Audiodatei erstellt ({info})')
+        check(info['ms'] == 'Die Muskelpumpe' and 'Kerstin' in page.inner_text('#lsInfo'), 'Hörfassung: Titel für den Sperrbildschirm, Stimme genannt')
+        page.screenshot(path=f'{OUT}/hoerfassung.png')
+        page.click('#listenDlg button[value=close]'); page.wait_for_timeout(300)
+        t1 = time.time(); page.click('.card.notes button:has-text("Als Audio anhören")'); page.wait_for_selector('#lsPlay:not([hidden])', timeout=10000)
+        check(time.time() - t1 < 4, f'Hörfassung: beim zweiten Mal aus dem Speicher ({time.time() - t1:.1f} s)')
+        page.click('#listenDlg button[value=close]')
         # Neustart: Stimme kommt aus dem Gerätespeicher, nicht nochmal aus dem Netz
         voice_req.clear()
         page.goto(BASE + '#/'); page.wait_for_timeout(300)

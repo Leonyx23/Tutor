@@ -1,12 +1,12 @@
 // Service Worker: App offline verfügbar, Updates kommen beim nächsten Öffnen mit Netz.
 // Löscht nur eigene Caches (Präfix "tutor-"), weil andere Apps auf derselben Domain liegen.
-const CACHE = 'tutor-v6';
+const CACHE = 'tutor-v7';
 const VOICES = 'tutor-voices'; // Sprach-KI und Stimmen, verwaltet vom Sprach-Worker (js/tts-worker.js)
 const WAIT = 3000; // so lange aufs Netz warten, dann aus dem Speicher (z. B. schlechtes WLAN)
 const SHELL = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest',
   'js/app.js', 'js/board.js', 'js/layout.js', 'js/place.js', 'js/prompt.js', 'js/providers.js', 'js/speech.js', 'js/store.js', 'js/stream.js',
-  'js/voice.js', 'js/tts-worker.js', 'js/avatar.js', 'js/deck.js', 'js/vendor/ts-fsrs.mjs', 'tts/ort.wasm.min.js', 'tts/piper_phonemize.js',
+  'js/voice.js', 'js/tts-worker.js', 'js/avatar.js', 'js/deck.js', 'js/vendor/ts-fsrs.mjs', 'js/media.js', 'js/mindmap.js', 'js/listen.js', 'js/plan.js', 'tts/ort.wasm.min.js', 'tts/piper_phonemize.js',
   'avatars/kerstin.svg', 'avatars/thorsten.svg',
   'fonts/shantell-sans-latin.woff2', 'fonts/shantell-sans-latin-ext.woff2', 'fonts/atkinson-next-latin.woff2', 'fonts/atkinson-next-latin-ext.woff2',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',

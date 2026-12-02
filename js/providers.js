@@ -110,11 +110,14 @@ async function readSSE(res, onData, signal) {
   }
 }
 
+// Anhang, der mitgeschickt wird (verworfene YouTube-Links nicht)
+const usable = (f) => !f.gone && !!(f.uri || f.data);
+
 function keyTag(k) { let h = 0; for (const c of String(k)) h = (h * 31 + c.charCodeAt(0)) | 0; return String(h); }
 
 // ---------- Große Dateien: Gemini-Files-API (bis 2 GB, 48 Stunden gespeichert) ----------
 export function needsUpload(f, key, now = new Date()) {
-  if (f.data || f.text != null) return false;
+  if (f.link || f.data || f.text != null) return false; // YouTube-Links liest Google selbst
   if (!f.uri) return true;
   if (f.keyTag !== keyTag(key)) return true;
   if (f.expires && new Date(f.expires) - now < 15 * 60000) return true;
@@ -222,13 +225,13 @@ export class Router {
   // opts: { system, messages:[{role:'user'|'assistant', text, files?}], maxTokens }
   async stream(opts, onText, signal) {
     const { messages } = opts;
-    const binary = messages.some((m) => (m.files || []).some((f) => f.data || f.uri));
+    const binary = messages.some((m) => (m.files || []).some(usable));
     const order = ['gemini', 'groq'].filter((p) => this.keys[p]);
     if (!order.length) throw new TutorError('no_key', 'Kein Schlüssel eingetragen');
     const errors = [];
     let tried = 0;
     for (const provider of order) {
-      if (provider === 'groq' && binary) { errors.push(new TutorError('needs_gemini', 'Fotos und PDFs kann nur Gemini lesen')); continue; }
+      if (provider === 'groq' && binary) { errors.push(new TutorError('needs_gemini', 'Fotos, PDFs, Aufnahmen und Videos kann nur Gemini lesen')); continue; }
       let list;
       try { list = await this.models(provider); } catch (e) {
         if (e.code === 'aborted' || e.name === 'AbortError') throw e;
@@ -252,7 +255,7 @@ export class Router {
           this.store.set(provider + '.good', { model, at: this.now().toISOString() });
           return { provider, model };
         } catch (e) {
-          if (e.code === 'aborted' || e.name === 'AbortError' || e.partial || e.code === 'file_gone') throw e;
+          if (e.code === 'aborted' || e.name === 'AbortError' || e.partial || e.code === 'file_gone' || e.code === 'link_bad') throw e;
           e.provider = provider; e.model = model;
           errors.push(e);
           const later = (sec) => new Date(+this.now() + sec * 1000);
@@ -286,14 +289,18 @@ export class Router {
   async gemini(model, { system, messages, maxTokens = 16384, temperature = 0.7 }, onText, signal) {
     const contents = messages.map((m) => ({
       role: m.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: m.text || ' ' }, ...(m.files || []).filter((f) => f.uri || f.data)
-        .map((f) => (f.uri ? { fileData: { mimeType: f.mime, fileUri: f.uri } } : { inlineData: { mimeType: f.mime, data: f.data } }))],
+      parts: [{ text: m.text || ' ' }, ...(m.files || []).filter(usable)
+        .map((f) => (f.link ? { fileData: { fileUri: f.uri } }
+          : f.uri ? { fileData: { mimeType: f.mime, fileUri: f.uri } } : { inlineData: { mimeType: f.mime, data: f.data } }))],
     }));
     const noThink = this.store.get('nothink.' + model);
     const gen = { temperature, maxOutputTokens: maxTokens };
     if (!noThink) gen.thinkingConfig = { thinkingLevel: 'low' };
+    // Videos mit geringer Auflösung: etwa ein Drittel der Tokens, sonst reißt ein Vorlesungsvideo die Minutengrenze
+    const video = messages.some((m) => (m.files || []).some((f) => usable(f) && (f.link || /^video\//.test(f.mime || ''))));
+    if (video && !this.store.get('nomedia.' + model)) gen.mediaResolution = 'MEDIA_RESOLUTION_LOW';
     const body = { systemInstruction: { parts: [{ text: system }] }, contents, generationConfig: gen };
-    const files = messages.some((m) => (m.files || []).some((f) => f.uri || f.data));
+    const files = messages.some((m) => (m.files || []).some(usable));
     const w = this.watch(signal, this.firstTokenMs * (files ? 2 : 1));
     try {
       return await this.geminiRun(model, body, { system, messages, maxTokens, temperature, noThink }, onText, w);
@@ -314,7 +321,15 @@ export class Router {
         delete body.generationConfig.thinkingConfig;
         return this.geminiRun(model, body, { system, messages, maxTokens, temperature, noThink: true }, onText, w);
       }
+      if (body.generationConfig.mediaResolution && res.status === 400 && /media.?resolution/i.test(info.msg)) {
+        this.store.set('nomedia.' + model, true);
+        delete body.generationConfig.mediaResolution;
+        return this.geminiRun(model, body, { system, messages, maxTokens, temperature, noThink }, onText, w);
+      }
       const code = classify(info);
+      // Mit YouTube-Link: abgelehnt heißt meist „privat oder nicht gelistet“, nicht „Modell kaputt“ → kein Sperren
+      const links = messages.some((m) => (m.files || []).some((f) => f.link && !f.gone));
+      if (links && (res.status === 400 || res.status === 403) && !['quota', 'bad_key', 'file_gone'].includes(code)) throw new TutorError('link_bad', info.msg);
       throw code === 'quota' ? quotaError(info) : new TutorError(code, info.msg);
     }
     let got = false;

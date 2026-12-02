@@ -123,3 +123,34 @@ test('followUp: fertig erklärt und Denkanstoß', () => {
   assert.match(followUp({ kind: 'stuck', board: 'e1 text' }).text, /Denkanstoß/);
   assert.match(followUp({ kind: 'stuck', board: 'e1 text' }).text, /e1 text/);
 });
+
+test('Fach: meta bringt ein Fach mit, der Auftrag kennt die bisherigen Fächer', () => {
+  assert.deepEqual(toEvent({ t: 'meta', title: 'Plexus brachialis', subject: 'Anatomie' }), { type: 'meta', title: 'Plexus brachialis', subject: 'Anatomie' });
+  assert.equal(toEvent({ t: 'meta', title: 'x', subject: '  ' }).subject, '');
+  assert.ok(toEvent({ t: 'meta', title: 'x', subject: 'Ein sehr sehr langes Fach mit vielen Wörtern drin' }).subject.length <= 30);
+  const sp = systemPrompt({ mode: 'topic', subjects: ['Anatomie', 'Physiologie'] });
+  assert.match(sp, /"subject"/);
+  assert.match(sp, /Anatomie, Physiologie/);
+});
+
+test('Zum Anhören: ohne Tafelbezug, keine Wartefragen, längere Sätze erlaubt', () => {
+  const sp = systemPrompt({ mode: 'topic', listen: true });
+  assert.match(sp, /HÖRSTUNDE/);
+  assert.match(sp, /keine ask-Objekte/);
+  assert.doesNotMatch(systemPrompt({ mode: 'topic' }), /HÖRSTUNDE/);
+});
+
+import { planPrompt, planMessage } from '../js/prompt.js';
+test('Prüfungsplan: Auftrag für die Themen, Altklausuren zählen am meisten', () => {
+  const sp = planPrompt({ name: 'Anatomie-Klausur', subject: 'Anatomie', date: '2026-12-18', days: 15 });
+  assert.match(sp, /Anatomie-Klausur/);
+  assert.match(sp, /in 15 Tagen/);
+  assert.match(sp, /Altklausuren/);
+  assert.match(sp, /"t":"topic"/);
+  assert.match(sp, /"prio"/);
+  const m = planMessage({ notes: 'Obere Extremität\nPlexus', files: [{ name: 'altklausur.pdf' }] });
+  assert.match(m.text, /Obere Extremität/);
+  assert.match(m.text, /altklausur\.pdf/);
+  assert.equal(m.files.length, 1);
+  assert.match(planMessage({ notes: '', files: [] }).text, /keine Unterlagen/);
+});

@@ -384,3 +384,64 @@ test('zuletzt schnelles Modell wird beim nächsten Mal zuerst genommen (3 Stunde
   await r.stream({ system: 'S', messages: [{ role: 'user', text: 'z' }] }, () => {});
   assert.equal(seen[0], 'gemini-3.7-flash');
 });
+
+// ---- Aufnahmen, Videos, YouTube-Links ----
+test('YouTube-Link: nie hochladen, als fileData ohne mimeType senden; verworfene Links bleiben weg', async () => {
+  assert.equal(needsUpload({ link: true, uri: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }, 'G'), false);
+  const fetch = mockFetch([
+    [/\/v1beta\/models\?/, () => json(200, GEMINI_LIST)],
+    [/streamGenerateContent/, () => sse([gem('x')])],
+  ]);
+  const msg = { role: 'user', text: 'a', files: [
+    { name: 'YouTube-Video', link: true, uri: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+    { name: 'alt', link: true, uri: 'https://www.youtube.com/watch?v=xxxxxxxxxxx', gone: true },
+  ] };
+  const r = new Router({ keys: { gemini: 'G' }, fetch, store: memStore() });
+  await r.stream({ system: 'S', messages: [msg] }, () => {});
+  const body = JSON.parse(fetch.calls.find((c) => /streamGenerateContent/.test(c.url)).opts.body);
+  assert.deepEqual(body.contents[0].parts.slice(1), [{ fileData: { fileUri: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' } }]);
+  assert.equal(body.generationConfig.mediaResolution, 'MEDIA_RESOLUTION_LOW', 'Videos sparsam, damit die Minutengrenze reicht');
+});
+
+test('Video oder YouTube: geringe Auflösung; ohne Video keine Angabe', async () => {
+  const fetch = mockFetch([
+    [/\/v1beta\/models\?/, () => json(200, GEMINI_LIST)],
+    [/streamGenerateContent/, () => sse([gem('x')])],
+  ]);
+  const r = new Router({ keys: { gemini: 'G' }, fetch, store: memStore() });
+  await r.stream({ system: 'S', messages: [{ role: 'user', text: 'a', files: [{ name: 'v.mov', mime: 'video/mov', uri: 'https://g/files/v' }] }] }, () => {});
+  await r.stream({ system: 'S', messages: [{ role: 'user', text: 'a', files: [{ name: 'a.mp3', mime: 'audio/mp3', uri: 'https://g/files/a' }] }] }, () => {});
+  const bodies = fetch.calls.filter((c) => /streamGenerateContent/.test(c.url)).map((c) => JSON.parse(c.opts.body));
+  assert.equal(bodies[0].generationConfig.mediaResolution, 'MEDIA_RESOLUTION_LOW');
+  assert.equal(bodies[1].generationConfig.mediaResolution, undefined);
+});
+
+test('Modell kennt mediaResolution nicht: nochmal ohne', async () => {
+  const store = memStore();
+  const bodies = [];
+  const fetch = mockFetch([
+    [/\/v1beta\/models\?/, () => json(200, GEMINI_LIST)],
+    [/streamGenerateContent/, (u, o) => {
+      const b = JSON.parse(o.body); bodies.push(b);
+      return b.generationConfig.mediaResolution ? json(400, { error: { code: 400, status: 'INVALID_ARGUMENT', message: 'media_resolution is not supported for this model' } }) : sse([gem('x')]);
+    }],
+  ]);
+  const r = new Router({ keys: { gemini: 'G' }, fetch, store });
+  const info = await r.stream({ system: 'S', messages: [{ role: 'user', text: 'a', files: [{ name: 'v.mp4', mime: 'video/mp4', uri: 'https://g/files/v' }] }] }, () => {});
+  assert.equal(info.model, 'gemini-3.7-flash');
+  assert.equal(bodies.length, 2);
+  assert.deepEqual(store.get('block') || {}, {});
+});
+
+test('privates YouTube-Video: Fehler link_bad, kein Modell wird gesperrt', async () => {
+  const store = memStore();
+  const fetch = mockFetch([
+    [/\/v1beta\/models\?/, () => json(200, GEMINI_LIST)],
+    [/streamGenerateContent/, () => json(403, { error: { code: 403, status: 'PERMISSION_DENIED', message: 'The caller does not have permission' } })],
+  ]);
+  const r = new Router({ keys: { gemini: 'G' }, fetch, store });
+  const msg = { role: 'user', text: 'a', files: [{ name: 'YouTube-Video', link: true, uri: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }] };
+  await assert.rejects(r.stream({ system: 'S', messages: [msg] }, () => {}), (e) => e.code === 'link_bad');
+  assert.equal(fetch.calls.filter((c) => /streamGenerateContent/.test(c.url)).length, 1);
+  assert.deepEqual(store.get('block') || {}, {});
+});

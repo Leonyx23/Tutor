@@ -1,10 +1,14 @@
 import { Board, handReady } from './board.js';
 import { Router, TutorError, geminiUpload, needsUpload } from './providers.js';
 import { ObjectStream } from './stream.js';
-import { systemPrompt, toEvent, firstMessage, followUp, compose, LANGS, TEXT_MAX, AUDIENCE } from './prompt.js';
-import { settings, routerStore, lessons, blobs, cards } from './store.js';
+import { systemPrompt, toEvent, firstMessage, followUp, compose, LANGS, TEXT_MAX, AUDIENCE, planPrompt, planMessage } from './prompt.js';
+import { settings, routerStore, lessons, blobs, cards, plans } from './store.js';
+import { classifyFile, youtubeLinks, linkFile } from './media.js';
+import { mindmapEls } from './mindmap.js';
+import { listenScript, encodeWav, durationText } from './listen.js';
+import { buildPlan, replan, todayItems, planDay, daysLeft, addDays, parseTopic, progress, topicsFromNotes, KIND } from './plan.js';
 import { cardsFromLesson, grade, preview, queue, nextIndex, nextDue, dayEnd, RATING } from './deck.js';
-import { Speaker, Listener, voicesFor } from './speech.js';
+import { Speaker, Listener, voicesFor, sentences, speakable } from './speech.js';
 import { Piper, VOICES, isCached, anyCached, FIRST_MB, MORE_MB } from './voice.js';
 import { mount as mountAvatar, useSpeaker } from './avatar.js';
 
@@ -23,7 +27,7 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const MODE_NAME = { topic: 'Thema', exam: 'Prüfung', homework: 'Hausaufgabe', feynman: 'Erklären' };
 const PLACEHOLDER = {
   topic: 'Was möchtest du verstehen?',
-  exam: 'Welches Thema kommt dran? Häng gern dein Skript oder Fotos an.',
+  exam: 'Welches Thema kommt dran? Häng Skript, Fotos, Aufnahmen oder Videos an, oder füg einen YouTube-Link ein.',
   homework: 'Schreib die Aufgabe ab oder fotografiere sie.',
   feynman: 'Welches Thema erklärst du? Häng gern dein Skript an, dann prüfe ich damit.',
 };
@@ -44,7 +48,7 @@ const piper = new Piper();
 const speaker = new Speaker(piper);
 useSpeaker(speaker);
 const listener = new Listener();
-const S = { mode: 'topic', audience: settings.get().audience, files: [], session: null, pendingStart: false, starting: false };
+const S = { mode: 'topic', subjects: [], listFilter: '', audience: settings.get().audience, files: [], session: null, pendingStart: false, starting: false };
 
 // ---------------- Einstellungen anwenden ----------------
 function applySettings() {
@@ -190,6 +194,19 @@ function setWaitingUI(on) {
 }
 
 // ---------------- Lektion (Ablauf) ----------------
+// Eine Datei zur Gemini-Files-API hochladen (Lektionen und Prüfungspläne); klappt das nicht, Plan B: direkt mitschicken
+async function uploadFile(f, key, { blob, signal, onProgress }) {
+  try {
+    const up = await geminiUpload({ key, blob, mime: f.mime, name: f.name, signal, onProgress });
+    delete f.data;
+    Object.assign(f, up);
+  } catch (e) {
+    const inlineMax = (f.mime === 'application/pdf' ? 50 : 100) * 1024 * 1024 * 0.74;
+    if ((e.code === 'upload_blocked' || e.code === 'upload_failed') && blob.size <= inlineMax) f.data = await blobToB64(blob);
+    else throw e;
+  }
+}
+
 class Session {
   constructor(lesson) {
     this.l = lesson;
@@ -218,7 +235,7 @@ class Session {
     const files = this.l.first.files || [];
     const todo = files.filter((f) => !f.gone && needsUpload(f, s.geminiKey));
     if (!todo.length) return;
-    if (!s.geminiKey) throw new TutorError('needs_gemini', 'Für Fotos und PDFs braucht es Gemini');
+    if (!s.geminiKey) throw new TutorError('needs_gemini', 'Für Fotos, PDFs, Aufnahmen und Videos braucht es Gemini');
     for (const f of todo) {
       let job = this.uploads.get(f.id);
       if (!job) {
@@ -238,17 +255,7 @@ class Session {
     const bar = h('div', 'bar'); const fill = h('span'); bar.appendChild(fill);
     li.append(p, bar); addItem(li);
     try {
-      const up = await geminiUpload({
-        key, blob, mime: f.mime, name: f.name, signal,
-        onProgress: (q) => { p.textContent = `Lade ${f.name} hoch … ${Math.round(q * 100)} %`; fill.style.width = (q * 100).toFixed(1) + '%'; },
-      });
-      delete f.data;
-      Object.assign(f, up);
-    } catch (e) {
-      const inlineMax = (f.mime === 'application/pdf' ? 50 : 100) * 1024 * 1024 * 0.74;
-      if ((e.code === 'upload_blocked' || e.code === 'upload_failed') && blob.size <= inlineMax) {
-        f.data = await blobToB64(blob); // Plan B: direkt in der Anfrage mitschicken
-      } else throw e;
+      await uploadFile(f, key, { blob, signal, onProgress: (q) => { p.textContent = `Lade ${f.name} hoch … ${Math.round(q * 100)} %`; fill.style.width = (q * 100).toFixed(1) + '%'; } });
     } finally { li.remove(); }
   }
 
@@ -296,7 +303,7 @@ class Session {
         showThinking(true);
         $('thinkText').textContent = 'Dieses Modell ist gerade ausgelastet, ich nehme ein anderes …';
       };
-      const info = await router.stream({ system: systemPrompt({ mode: this.l.mode, lang: s.lang, about: s.about, audience: this.l.audience }), messages, onSwitch }, (txt) => {
+      const info = await router.stream({ system: systemPrompt({ mode: this.l.mode, lang: s.lang, about: s.about, audience: this.l.audience, subjects: S.subjects, listen: !!this.l.listen }), messages, onSwitch }, (txt) => {
         raw += txt;
         for (const obj of parser.push(txt)) {
           const ev = toEvent(obj);
@@ -327,11 +334,18 @@ class Session {
   accept(ev, target) {
     if (ev.type === 'meta') {
       if (ev.title && !this.l.titled) { this.l.title = ev.title; this.l.titled = true; $('lTitle').textContent = ev.title; }
+      if (ev.subject && !this.l.subject) this.l.subject = ev.subject;
       return;
     }
     if (ev.type === 'notes') { if (target === 'main') this.l.notes = ev; return; }
     if (ev.type === 'quiz') { if (target === 'main' && ev.q.length) this.l.quiz = ev; return; }
     if (ev.type === 'cards') { if (target === 'main' && ev.c.length) this.l.cards = ev.c; return; }
+    if (ev.type === 'map') {
+      if (target !== 'main' || this.l.map) return;
+      this.l.map = ev;
+      // als eigene letzte Tafelseite, fertig angeordnet (nicht noch einmal umplanen)
+      ev = { type: 'step', newPage: true, say: 'Hier ist alles noch einmal auf einen Blick.', draw: mindmapEls(ev), noPlan: true, mindmap: true };
+    }
     if (ev.type === 'end') return;
     ev.src = target;
     (target === 'main' ? this.main : this.ins).push(ev);
@@ -355,7 +369,7 @@ class Session {
         }
         await this.play(ev);
         if (ev.type === 'ask' && !ev.replay) { this.waiting = true; setWaitingUI(true); setPlayBtn(true, 'Antworte unten im Feld'); this.saveSoon(); break; }
-        if (!settings.get().auto && !this.paused && (this.main.length || this.ins.length || this.streaming)) {
+        if (!settings.get().auto && !this.l.listen && !this.paused && (this.main.length || this.ins.length || this.streaming)) {
           this.paused = true; setPlayBtn(true, 'Nächster Schritt');
         }
       }
@@ -382,7 +396,8 @@ class Session {
     // erst die Sätze dieses Schritts, dann schon den nächsten Schritt vorrechnen (natürliche Stimme)
     const ahead = this.ins[0] || this.main[0];
     if (ahead) speaker.prefetch(ahead.say);
-    const [, els] = await Promise.all([spoken, board.draw(ev.draw, { animate: !reduced, plan: !ev.replay })]);
+    const [, els] = await Promise.all([spoken, board.draw(ev.draw, { animate: !reduced, plan: !ev.replay && !ev.noPlan })]);
+    if (ev.mindmap) this.l.mapPage = board.cur;
     if (li) { li.classList.remove('now'); li.dataset.page = board.cur; }
     if (ev.say) tutorState('');
     if (ev.src === 'main') this.mainPage = board.cur; else this.insPage = board.cur;
@@ -452,7 +467,12 @@ class Session {
     this.l.done = played && !this.mainFailed;
     if (!this.afterShown && (this.l.notes || this.l.quiz)) { this.afterShown = true; renderAfter(this); }
     if (this.l.done && !this.l.cardsSaved && !this.dead) this.saveCards();
+    if (this.l.plan && this.l.done && !this.l.planDone && !this.dead) { this.l.planDone = true; this.saveSoon(); markPlanDone(this); }
     if (this.l.mode === 'feynman' && S.session === this) renderQuick(this.l);
+    if (this.l.listen && this.l.done && !this.listenOffered && S.session === this) {
+      this.listenOffered = true;
+      addSys('Die Hörstunde ist fertig. Als Audiodatei läuft sie auch mit gesperrtem Bildschirm weiter.', [['Als Audio anhören', () => openListen(this)]]);
+    }
     this.saveSoon();
   }
 
@@ -481,7 +501,7 @@ class Session {
     }
     switch (e.code) {
       case 'file_gone':
-        for (const f of this.l.first.files || []) if (f.uri) { delete f.uri; delete f.expires; }
+        for (const f of this.l.first.files || []) if (f.uri && !f.link) { delete f.uri; delete f.expires; }
         if (!this.fileRetry) { this.fileRetry = true; this.request(follow, target).finally(() => { this.fileRetry = false; }); return; }
         addSys('Google findet die hochgeladene Datei nicht mehr.', [['Nochmal hochladen', retry]]);
         break;
@@ -489,7 +509,13 @@ class Session {
       case 'upload_failed': case 'upload_blocked': addSys(`Das Hochladen hat nicht geklappt${e.message ? ': ' + e.message : '.'}`, [['Nochmal versuchen', retry]]); break;
       case 'no_key': addSys('Es ist noch kein Schlüssel eingetragen.', [['Einrichten', () => openSetup()]]); break;
       case 'bad_key': addSys(`Der ${e.provider === 'groq' ? 'Groq' : 'Gemini'}-Schlüssel wird abgelehnt. Prüf ihn in den Einstellungen.`, [['Einstellungen', () => openSettings()], ['Nochmal versuchen', retry]]); break;
-      case 'needs_gemini': addSys('Fotos und PDFs kann nur Gemini lesen, und Gemini antwortet gerade nicht. Versuch es später nochmal oder schreib die Aufgabe ab.', [['Nochmal versuchen', retry]]); break;
+      case 'needs_gemini': addSys('Fotos, PDFs, Aufnahmen und Videos kann nur Gemini lesen, und Gemini antwortet gerade nicht. Versuch es später nochmal oder schreib die Aufgabe ab.', [['Nochmal versuchen', retry]]); break;
+      case 'link_bad':
+        addSys('Gemini konnte das YouTube-Video nicht öffnen. Es geht nur mit öffentlichen Videos (nicht privat, nicht „nicht gelistet“).', [['Ohne das Video weiter', () => {
+          for (const f of this.l.first.files || []) if (f.link) f.gone = true;
+          this.saveSoon(); retry();
+        }]]);
+        break;
       case 'quota': {
         const at = e.resetAt ? new Date(e.resetAt).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : null;
         addSys(`Die kostenlosen Anfragen sind für heute aufgebraucht.${at ? ` Ab ${at} Uhr geht es wieder.` : ''}${s.groqKey ? '' : ' Mit einem Groq-Schlüssel als Reserve geht es meist weiter.'}`,
@@ -506,7 +532,7 @@ class Session {
         break;
       }
       case 'tokens':
-        addSys('Das ist zu viel Text auf einmal für die kostenlose Stufe von Gemini (Grenze pro Minute). Häng am besten nur das passende Kapitel an, oder versuch es in einer Minute nochmal.', [['Nochmal versuchen', retry]]);
+        addSys('Das ist zu viel auf einmal für die kostenlose Stufe von Gemini (Grenze pro Minute). Häng am besten nur das passende Kapitel oder ein kürzeres Stück der Aufnahme an, oder versuch es in einer Minute nochmal.', [['Nochmal versuchen', retry]]);
         break;
       case 'format': addSys('Die Antwort kam in einem Format, das ich nicht zeichnen kann.', [['Nochmal versuchen', retry]]); break;
       default: {
@@ -556,9 +582,19 @@ function renderAfter(sess) {
       for (const t of l.notes.terms) { dl.appendChild(h('dt', '', t.term)); dl.appendChild(h('dd', '', t.def)); }
       li.appendChild(dl);
     }
+    const row = h('div', 'actions');
     const b = h('button', 'secondary', 'Notizen kopieren'); b.type = 'button';
     b.onclick = () => copyNotes(l);
-    li.appendChild(b);
+    row.appendChild(b);
+    const au = h('button', 'secondary', 'Als Audio anhören'); au.type = 'button';
+    au.onclick = () => openListen(sess);
+    row.appendChild(au);
+    if (l.mapPage != null) {
+      const m = h('button', 'secondary', 'Mindmap ansehen'); m.type = 'button';
+      m.onclick = () => { board.showPage(Math.min(l.mapPage, board.pages.length - 1)); $('board').scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'nearest' }); };
+      row.appendChild(m);
+    }
+    li.appendChild(row);
     addItem(li);
   }
   if (l.quiz && l.quiz.q.length) {
@@ -624,7 +660,7 @@ async function copyNotes(l) {
 // ---------------- Ansichten ----------------
 function show(view) {
   if (document.body.dataset.view === 'review' && view !== 'review') speaker.stop();
-  for (const v of ['home', 'lesson', 'list', 'review']) $(v).hidden = v !== view;
+  for (const v of ['home', 'lesson', 'list', 'review', 'plan']) $(v).hidden = v !== view;
   document.body.dataset.view = view;
   if (view !== 'lesson' && S.session) {
     if (!S.session.paused) { S.session.pause(true); S.session.hiddenPause = true; }
@@ -693,9 +729,11 @@ async function route() {
     return;
   }
   if (hash === '#/lektionen') { show('list'); renderList(); return; }
+  if (hash === '#/plan') { show('plan'); renderPlans(); return; }
   show('home');
   renderRecent();
   renderDue();
+  renderPlanStrip();
 }
 addEventListener('hashchange', route);
 
@@ -705,6 +743,7 @@ function setMode(mode) {
   document.querySelectorAll('.mode').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.mode === mode)));
   $('q').placeholder = PLACEHOLDER[mode];
   $('audience').hidden = mode !== 'feynman';
+  $('listenRow').hidden = mode === 'feynman' || mode === 'homework';
   $('start').textContent = mode === 'feynman' ? 'Los, ich erkläre' : 'Lektion starten';
   const ex = $('examples'); ex.replaceChildren();
   for (const t of EXAMPLES[mode]) {
@@ -721,16 +760,17 @@ function setAudience(a) {
 }
 document.querySelectorAll('[data-aud]').forEach((b) => { b.onclick = () => setAudience(b.dataset.aud); });
 
-function renderFiles() {
-  const u = $('files'); u.replaceChildren();
-  S.files.forEach((f, i) => {
+function renderFileList(u, list) {
+  u.replaceChildren();
+  list.forEach((f, i) => {
     const li = h('li', '', f.size ? `${f.name}, ${fmtSize(f.size)}` : f.name);
     const x = h('button', 'x'); x.type = 'button'; x.setAttribute('aria-label', f.name + ' entfernen');
     x.innerHTML = '<svg class="ic"><use href="#i-x"/></svg>';
-    x.onclick = () => { S.files.splice(i, 1); renderFiles(); };
+    x.onclick = () => { list.splice(i, 1); renderFileList(u, list); };
     li.appendChild(x); u.appendChild(li);
   });
 }
+function renderFiles() { renderFileList($('files'), S.files); }
 const blobToB64 = (b) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = () => rej(r.error); r.readAsDataURL(b); });
 async function imageToB64(file) {
   try {
@@ -749,28 +789,54 @@ async function imageToB64(file) {
 }
 const MAX_FILE = 2 * 1024 * 1024 * 1024; // Grenze der Gemini-Files-API
 const fmtSize = (n) => (n >= 1024 * 1024 * 1024 ? (n / 1024 / 1024 / 1024).toFixed(1).replace('.', ',') + ' GB' : n >= 1024 * 1024 ? Math.round(n / 1024 / 1024) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
-$('file').onchange = async (e) => {
-  for (const file of [...e.target.files]) {
+// Ausgewählte Dateien in eine Anhangliste übernehmen (Eingabefeld der Startseite und Prüfungsplan)
+async function pickFiles(fileList, into) {
+  for (const file of [...fileList]) {
     const name = file.name || 'Foto';
     try {
       if (file.size > MAX_FILE) { toast(`${name} ist zu groß (höchstens 2 GB)`); continue; }
-      const isImg = /^image\//.test(file.type) || /\.(heic|heif|jpe?g|png|webp)$/i.test(name);
-      const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(name);
-      if (isImg && file.size <= 25 * 1024 * 1024) S.files.push({ name, ...(await imageToB64(file)) });
-      else if (isImg || isPdf) S.files.push({ name, mime: isPdf ? 'application/pdf' : (file.type || 'image/jpeg'), blob: file, size: file.size, id: uid() });
-      else if (/^text\//.test(file.type) || /\.(txt|md|csv)$/i.test(name)) {
+      const { kind, mime } = classifyFile({ name, type: file.type });
+      if (kind === 'image' && file.size <= 25 * 1024 * 1024) into.push({ name, ...(await imageToB64(file)) });
+      // PDFs, große Fotos, Aufnahmen und Videos gehen über die Gemini-Files-API
+      else if (kind === 'image' || kind === 'pdf' || kind === 'audio' || kind === 'video') into.push({ name, mime, kind, blob: file, size: file.size, id: uid() });
+      else if (kind === 'text') {
         const text = await file.text();
         // Der Tutor liest pro Textdatei nur den Anfang (siehe TEXT_MAX in prompt.js); lieber sagen als still kürzen
         if (text.length > TEXT_MAX) toast(`${name} ist sehr lang. Ich lese nur den Anfang (etwa ${Math.round(TEXT_MAX / 3000)} Seiten). Als PDF geht mehr.`);
-        S.files.push({ name, text });
+        into.push({ name, text });
       }
-      else if (/\.(pptx?|key|docx?)$/i.test(name)) toast(`${name}: bitte vorher als PDF speichern`);
-      else toast(`${name}: bitte als PDF, Foto oder Textdatei anhängen`);
+      else if (kind === 'office') toast(`${name}: bitte vorher als PDF speichern`);
+      else toast(`${name}: bitte als PDF, Foto, Aufnahme, Video oder Textdatei anhängen`);
     } catch { toast(`${name} ließ sich nicht lesen`); }
   }
-  e.target.value = '';
-  renderFiles();
-};
+}
+$('file').onchange = async (e) => { await pickFiles(e.target.files, S.files); e.target.value = ''; renderFiles(); };
+
+// Anhänge in die Form bringen, in der sie in der Lektion (bzw. im Plan) gespeichert werden; große Originale in IndexedDB
+async function fileRefs(files) {
+  for (const f of files.filter((x) => x.blob)) {
+    try { await blobs.put(f.id, f.blob); }
+    catch { toast(`${f.name} passt nicht in den Gerätespeicher. Nach 2 Tagen müsstest du sie neu anhängen.`); }
+  }
+  return files.filter((f) => f.data || f.blob || f.link)
+    .map(({ name, mime, data, id, size, kind, link, uri }) => (link ? { name, kind, link, uri } : data ? { name, mime, data } : { name, mime, id, size, kind }));
+}
+
+// YouTube-Links im Eingabefeld werden zu Anhängen (Gemini sieht sich öffentliche Videos selbst an)
+function takeLinks() {
+  const { urls, text } = youtubeLinks($('q').value);
+  if (!urls.length) return 0;
+  let added = 0;
+  for (const u of urls) {
+    if (S.files.some((f) => f.uri === u)) continue;
+    if (S.files.filter((f) => f.link).length >= 3) { toast('Höchstens 3 YouTube-Videos pro Lektion'); break; }
+    S.files.push(linkFile(u)); added++;
+  }
+  $('q').value = text; fitQ(); renderFiles();
+  if (added) toast(added === 1 ? 'YouTube-Video angehängt' : `${added} YouTube-Videos angehängt`);
+  return added;
+}
+$('q').addEventListener('input', (e) => { if (/^insertFrom(Paste|Drop)|insertReplacementText/.test(e.inputType || '')) takeLinks(); });
 
 $('ask').onsubmit = (e) => { e.preventDefault(); startLesson(); };
 // Eingabefeld wächst mit dem Text (statt Zieh-Griff, den es auf dem iPad nicht gibt)
@@ -780,46 +846,53 @@ $('q').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey 
 
 async function startLesson() {
   if (S.starting) return;
+  takeLinks();
   const text = $('q').value.trim();
   if (!text && !S.files.length) { toast('Schreib eine Frage oder häng eine Datei an.'); $('q').focus(); return; }
   const st = settings.get();
   if (!st.geminiKey && !st.groqKey) { S.pendingStart = true; openSetup(); return; }
-  if (!st.geminiKey && S.files.some((f) => f.data || f.blob)) { toast('Für Fotos und PDFs brauchst du einen Gemini-Schlüssel.'); openSettings(); return; }
+  if (!st.geminiKey && S.files.some((f) => f.data || f.blob || f.link)) { toast('Für Fotos, PDFs, Aufnahmen, Videos und YouTube-Links brauchst du einen Gemini-Schlüssel.'); openSettings(); return; }
   speaker.unlock();
   S.starting = true;
   const btn = $('start'); const label = btn.textContent;
   btn.disabled = true; btn.textContent = 'Wird vorbereitet …';
   const files = S.files;
   try {
-    const big = files.filter((f) => f.blob);
-    const bin = files.filter((f) => f.data || f.blob);
-    const texts = files.filter((f) => f.text != null);
-    const first = firstMessage({ mode: S.mode, text, texts, files: bin.map(({ name, mime, data, id, size }) => (data ? { name, mime, data } : { name, mime, id, size })) });
-    const cache = new Map(big.map((f) => [f.id, f.blob]));
-    for (const f of big) {
-      try { await blobs.put(f.id, f.blob); }
-      catch { toast(`${f.name} passt nicht in den Gerätespeicher. Nach 2 Tagen müsstest du sie neu anhängen.`); }
-    }
-    const lesson = {
-      id: uid(), created: Date.now(), mode: S.mode,
-      title: text ? shortTitle(text) : 'Lektion zu ' + files[0].name,
-      prompt: text, fileNames: files.map((f) => f.name), first,
-      turns: [], script: [], pages: [], notes: null, quiz: null, quizState: {}, done: false, model: '',
-    };
-    if (S.mode === 'feynman') lesson.audience = S.audience;
-    await lessons.save(lesson).catch(() => toast('Die Lektion lässt sich auf diesem Gerät nicht speichern (Speicher voll?).'));
+    const cache = new Map(files.filter((f) => f.blob).map((f) => [f.id, f.blob]));
+    const refs = await fileRefs(files);
+    await beginLesson({
+      mode: S.mode, text, refs, texts: files.filter((f) => f.text != null), cache,
+      title: text ? shortTitle(text) : 'Lektion zu ' + files[0].name, fileNames: files.map((f) => f.name),
+      audience: S.mode === 'feynman' ? S.audience : undefined,
+      listen: S.mode !== 'feynman' && S.mode !== 'homework' && $('listenNew').checked,
+    });
     $('q').value = ''; fitQ(); S.files = []; renderFiles();
-    if (S.session) S.session.stop();
-    const sess = new Session(lesson);
-    sess.blobCache = cache;
-    S.session = sess;
-    openLesson(sess, { fresh: true });
-    history.pushState(null, '', '#/l/' + lesson.id);
-    sess.request(null, 'main');
-    sess.run();
   } finally {
     S.starting = false; btn.disabled = false; btn.textContent = label;
   }
+}
+
+// Neue Lektion anlegen und starten (vom Eingabefeld oder aus dem Prüfungsplan)
+async function beginLesson({ mode, text, refs = [], texts = [], cache = new Map(), title, fileNames = [], audience, listen, plan, subject }) {
+  const first = firstMessage({ mode, text, texts, files: refs });
+  const lesson = {
+    id: uid(), created: Date.now(), mode, title, prompt: text, fileNames, first,
+    turns: [], script: [], pages: [], notes: null, quiz: null, quizState: {}, done: false, model: '',
+  };
+  if (audience) lesson.audience = audience;
+  if (listen) lesson.listen = true;
+  if (plan) lesson.plan = plan;
+  if (subject) lesson.subject = subject;
+  await lessons.save(lesson).catch(() => toast('Die Lektion lässt sich auf diesem Gerät nicht speichern (Speicher voll?).'));
+  if (S.session) S.session.stop();
+  const sess = new Session(lesson);
+  sess.blobCache = cache;
+  S.session = sess;
+  openLesson(sess, { fresh: true });
+  history.pushState(null, '', '#/l/' + lesson.id);
+  sess.request(null, 'main');
+  sess.run();
+  return sess;
 }
 
 // ---------------- Lektion: Bedienung ----------------
@@ -916,17 +989,380 @@ $('lMenu').addEventListener('close', async () => {
     location.hash = '#/wiederholen/' + s.l.id;
   }
   else if (v === 'settings') openSettings();
+  else if (v === 'listen') {
+    if (!s.l.script.length) { toast('Es gibt noch nichts zum Anhören.'); return; }
+    openListen(s);
+  }
+  else if (v === 'subject') {
+    $('subjInput').value = s.l.subject || '';
+    const dl = $('subjList'); dl.replaceChildren(...S.subjects.map((x) => { const o = document.createElement('option'); o.value = x; return o; }));
+    $('subjDlg').showModal();
+  }
   else if (v === 'delete') {
     if (!confirm('Diese Lektion und ihre Karteikarten löschen?')) return;
     s.stop(false); await removeLesson(s.l); S.session = null; location.hash = '#/'; toast('Lektion gelöscht');
   }
 });
 
+$('subjDlg').addEventListener('close', () => {
+  const s = S.session;
+  if ($('subjDlg').returnValue !== 'ok' || !s) return;
+  const v = $('subjInput').value.trim().slice(0, 30);
+  s.l.subject = v;
+  s.saveNow().then(() => toast(v ? `Fach: ${v}` : 'Ohne Fach'));
+  if (v && !S.subjects.includes(v)) S.subjects.push(v);
+});
+
 async function removeLesson(l) {
-  const ids = (l.first?.files || []).map((f) => f.id).filter(Boolean);
+  const ids = [...(l.first?.files || []).filter((f) => !f.planFile).map((f) => f.id).filter(Boolean), 'audio-' + l.id]; // Unterlagen eines Plans bleiben
   if (ids.length) await blobs.remove(ids).catch(() => {});
   await cards.removeLesson(l.id).catch(() => {});
   await lessons.remove(l.id);
+}
+
+// ---------------- Hörfassung: ganze Lektion als Audiodatei ----------------
+const LS = { job: 0, url: '', live: false };
+function lsState(which) { for (const id of ['lsMake', 'lsPlay', 'lsNoVoice']) $(id).hidden = id !== which; }
+const hashText = (t) => { let x = 5381; for (let i = 0; i < t.length; i++) x = (x * 33 + t.charCodeAt(i)) | 0; return (x >>> 0).toString(36); };
+
+async function openListen(sess) {
+  const l = sess.l;
+  if (!sess.paused) sess.pause();
+  speaker.stop();
+  const job = ++LS.job;
+  $('lsTitle').textContent = l.title || 'Lektion';
+  $('listenDlg').showModal();
+  const segs = listenScript(l);
+  const voice = speaker.piperVoice;
+  if (!voice || !piper.available || !(await isCached(voice))) {
+    lsState('lsNoVoice'); $('lsLiveNow').hidden = true; $('lsLive').textContent = 'Live vorlesen';
+    $('lsNoVoiceText').textContent = 'Für eine Audiodatei, die auch bei gesperrtem Bildschirm weiterläuft, brauchst du die natürliche Stimme Kerstin oder Thorsten (Einstellungen, Stimme). Mit der Gerätestimme kann ich die Lektion nur live vorlesen, solange der Bildschirm an ist.';
+    LS.segs = segs;
+    return;
+  }
+  const sig = `${voice}|${speaker.rate}|${hashText(segs.map((x) => x.text).join('|'))}`;
+  let blob = null;
+  if (l.audio?.sig === sig) blob = await blobs.get('audio-' + l.id).catch(() => null);
+  if (!blob) {
+    lsState('lsMake');
+    $('lsBar').style.width = '0';
+    $('lsMakeText').textContent = `${VOICES[voice]?.name || 'Die Stimme'} spricht die Lektion ein, mit Merksätzen und Fragen zum Mitdenken …`;
+    try {
+      if (piper.voice !== voice) await piper.load(voice);
+      blob = await renderAudio(segs, job);
+    } catch (e) {
+      if (job !== LS.job) return;
+      lsState('lsNoVoice'); $('lsNoVoiceText').textContent = 'Die Audiodatei ließ sich nicht erstellen. Ich kann die Lektion aber live vorlesen.'; LS.segs = segs;
+      return;
+    }
+    if (!blob || job !== LS.job) return;
+    l.audio = { sig, dur: blob.dur };
+    blobs.put('audio-' + l.id, blob).then(() => sess.saveSoon()).catch(() => {}); // fürs nächste Mal, auch offline
+  }
+  if (job !== LS.job) return;
+  const dur = blob.dur || l.audio?.dur || 0;
+  if (LS.url) URL.revokeObjectURL(LS.url);
+  LS.url = URL.createObjectURL(blob);
+  const a = $('lsAudio');
+  a.src = LS.url;
+  $('lsSave').href = LS.url;
+  $('lsSave').download = `${(l.title || 'Lektion').replace(/[^\w äöüÄÖÜß-]+/g, '').trim() || 'Lektion'}.wav`;
+  $('lsInfo').textContent = `${dur ? durationText(dur) + ', ' : ''}gesprochen von ${VOICES[voice]?.name || 'Tutor'}. Läuft auch weiter, wenn der Bildschirm aus ist.`;
+  lsState('lsPlay');
+  if ('mediaSession' in navigator && window.MediaMetadata) {
+    navigator.mediaSession.metadata = new MediaMetadata({ title: l.title || 'Lektion', artist: `Tutor · ${VOICES[voice]?.name || ''}`, album: l.subject || 'Hörstunde', artwork: [{ src: 'icons/icon-512.png', sizes: '512x512', type: 'image/png' }] });
+  }
+  a.play().catch(() => {}); // ohne frisches Antippen blockiert Safari das Abspielen: dann tippt sie auf Play
+}
+
+// Alle Sätze nacheinander von Piper rechnen lassen und zu einer WAV-Datei zusammensetzen
+async function renderAudio(segs, job) {
+  const items = [];
+  segs.forEach((seg) => { const ss = sentences(speakable(seg.text)); ss.forEach((t, i) => items.push({ t, pause: i === ss.length - 1 ? seg.pause : 0.25 })); });
+  const parts = []; let rate = 22050; let done = 0;
+  const say = async (t) => (await piper.say(t, speaker.rate)) || (await piper.say(t, speaker.rate)); // einmal nachfassen
+  for (let i = 0; i < items.length; i += 6) {
+    const batch = items.slice(i, i + 6);
+    const res = await Promise.all(batch.map((it) => say(it.t)));
+    if (job !== LS.job) return null;
+    res.forEach((a, k) => { if (a) { rate = a.sampleRate; parts.push({ pcm: a.pcm, pause: batch[k].pause }); } });
+    done += batch.length;
+    $('lsBar').style.width = `${(done / items.length) * 100}%`;
+  }
+  if (!parts.length) throw new Error('keine Sätze');
+  const bytes = encodeWav(parts, rate);
+  const blob = new Blob([bytes], { type: 'audio/wav' });
+  blob.dur = (bytes.length - 44) / 2 / rate;
+  return blob;
+}
+
+// Ohne natürliche Stimme: live vorlesen (nur solange der Bildschirm an ist)
+$('lsLive').onclick = async () => {
+  if (LS.live) { LS.live = false; speaker.stop(); return; }
+  const job = LS.job; LS.live = true;
+  $('lsLive').textContent = 'Anhalten'; $('lsLiveNow').hidden = false;
+  const was = speaker.enabled; speaker.enabled = true; speaker.unlock();
+  try {
+    for (const seg of LS.segs || []) {
+      if (!LS.live || job !== LS.job) break;
+      $('lsLiveNow').textContent = seg.text;
+      await speaker.speak(seg.text);
+      if (LS.live) await delay(seg.pause * 1000);
+    }
+  } finally {
+    speaker.enabled = was; LS.live = false;
+    $('lsLive').textContent = 'Live vorlesen'; $('lsLiveNow').hidden = true;
+  }
+};
+$('lsSettings').onclick = () => { $('listenDlg').close(); openSettings(); };
+$('listenDlg').addEventListener('close', () => {
+  LS.job++; LS.live = false; speaker.stop();
+  $('lsAudio').pause();
+});
+
+// ---------------- Prüfungsplan ----------------
+const PD = { files: [], per: 2 };
+const PLAN_BUSY = new Map(); // Plan-id → was gerade passiert
+const LONG_DAY = { weekday: 'long', day: 'numeric', month: 'long' };
+const fmtDay = (ymd, opts = { weekday: 'short', day: 'numeric', month: 'short' }) => new Date(ymd + 'T12:00:00').toLocaleDateString('de-DE', opts);
+function whenExam(ymd) { const n = daysLeft(ymd); return n < 0 ? 'vorbei' : n === 0 ? 'heute' : n === 1 ? 'morgen' : `in ${n} Tagen`; }
+const itemTitle = (it) => (it.kind === 'exam' ? 'Generalprobe' : it.topic);
+const PRIO = { 3: 'sehr wahrscheinlich', 2: 'wahrscheinlich', 1: 'eher am Rand' };
+
+function setPer(n) { PD.per = n; document.querySelectorAll('[data-per]').forEach((b) => b.setAttribute('aria-checked', String(+b.dataset.per === n))); }
+document.querySelectorAll('[data-per]').forEach((b) => { b.onclick = () => setPer(+b.dataset.per); });
+function openPlanDlg() {
+  $('planForm').reset(); PD.files = []; renderFileList($('pdFiles'), PD.files); setPer(2);
+  $('pdDate').min = addDays(planDay(), 1);
+  const dl = $('subjList'); dl.replaceChildren(...S.subjects.map((x) => { const o = document.createElement('option'); o.value = x; return o; }));
+  $('planDlg').showModal();
+  $('pdName').focus();
+}
+$('pdFile').onchange = async (e) => { await pickFiles(e.target.files, PD.files); e.target.value = ''; renderFileList($('pdFiles'), PD.files); };
+$('pdClose').onclick = () => $('planDlg').close();
+$('planForm').onsubmit = (e) => { e.preventDefault(); createPlan(); };
+for (const id of ['planAdd', 'planNew']) $(id).onclick = openPlanDlg;
+$('toPlan').onclick = () => { location.hash = '#/plan'; };
+$('psOpen').onclick = () => { location.hash = '#/plan'; };
+$('planBack').onclick = () => { location.hash = '#/'; };
+
+async function createPlan() {
+  const name = $('pdName').value.trim().slice(0, 60);
+  const exam = $('pdDate').value;
+  if (!name || !/^\d{4}-\d{2}-\d{2}$/.test(exam)) return;
+  if (daysLeft(exam) < 1) { toast('Das Datum muss nach heute liegen.'); return; }
+  const st = settings.get();
+  if (!st.geminiKey && !st.groqKey) { $('planDlg').close(); openSetup(); return; }
+  const yt = youtubeLinks($('pdNotes').value);
+  for (const u of yt.urls.slice(0, 3)) PD.files.push(linkFile(u));
+  const extra = PD.files.filter((f) => f.text != null).map((f) => `\n\n--- Inhalt von ${f.name} ---\n${f.text.slice(0, TEXT_MAX)}`).join('');
+  const btn = $('pdGo'); btn.disabled = true;
+  try {
+    const cache = new Map(PD.files.filter((f) => f.blob).map((f) => [f.id, f.blob]));
+    const refs = (await fileRefs(PD.files)).map((f) => ({ ...f, planFile: true })); // gehört dem Plan, nicht einer Lektion
+    const plan = { id: uid(), created: Date.now(), name, exam, subject: $('pdSubject').value.trim().slice(0, 30), notes: yt.text, extra, perDay: PD.per, files: refs, topics: [], days: [], status: 'new' };
+    await plans.put(plan);
+    $('planDlg').close();
+    location.hash = '#/plan';
+    analyzePlan(plan.id, cache);
+  } catch { toast('Der Plan ließ sich auf diesem Gerät nicht speichern.'); }
+  finally { btn.disabled = false; }
+}
+
+function planError(e) {
+  switch (e.code) {
+    case 'quota': return 'Die kostenlosen Anfragen sind für heute aufgebraucht. Morgen geht es wieder, oder trag einen Groq-Schlüssel als Reserve ein.';
+    case 'busy': return 'Gemini ist gerade überlastet. Meist geht es nach ein paar Minuten wieder.';
+    case 'rate': return 'Gerade zu viele Anfragen auf einmal. In einer Minute geht es wieder.';
+    case 'tokens': return 'Das sind zu viele Unterlagen auf einmal für die kostenlose Stufe (Grenze pro Minute). Versuch es mit weniger Dateien oder in einer Minute nochmal.';
+    case 'needs_gemini': return 'Unterlagen kann nur Gemini lesen. Trag einen Gemini-Schlüssel ein oder plane nur mit deinen Stichworten.';
+    case 'bad_key': return 'Der Schlüssel wird abgelehnt. Prüf ihn in den Einstellungen.';
+    case 'link_bad': return 'Gemini konnte das YouTube-Video nicht öffnen. Es geht nur mit öffentlichen Videos.';
+    case 'format': return 'Ich konnte aus der Antwort keine Themen lesen.';
+    default: return e instanceof TypeError || !navigator.onLine ? 'Keine Verbindung zum Internet.' : `Das hat nicht geklappt${e.message ? ': ' + e.message : '.'}`;
+  }
+}
+
+function setTopics(plan, topics) {
+  plan.topics = topics;
+  plan.days = buildPlan(topics, { today: planDay(), exam: plan.exam, perDay: plan.perDay });
+  plan.status = 'ready'; plan.error = ''; plan.errCode = '';
+}
+
+async function analyzePlan(id, cache = new Map()) {
+  if (PLAN_BUSY.has(id)) return;
+  const plan = await plans.get(id).catch(() => null);
+  if (!plan) return;
+  const st = settings.get();
+  const busy = (t) => { PLAN_BUSY.set(id, t); renderPlans(); };
+  busy('Ich schaue mir die Unterlagen an …');
+  plan.status = 'new';
+  try {
+    for (const f of plan.files) {
+      if (f.gone || !needsUpload(f, st.geminiKey)) continue;
+      if (!st.geminiKey) throw new TutorError('needs_gemini', '');
+      const blob = cache.get(f.id) || await blobs.get(f.id).catch(() => null);
+      if (!blob) { f.gone = true; continue; }
+      await uploadFile(f, st.geminiKey, { blob, onProgress: (q) => busy(`Lade ${f.name} hoch … ${Math.round(q * 100)} %`) });
+      await plans.put(plan);
+    }
+    busy('Ich schätze, welche Themen wahrscheinlich drankommen …');
+    const router = new Router({ keys: { gemini: st.geminiKey, groq: st.groqKey }, store: routerStore });
+    const parser = new ObjectStream();
+    const topics = [];
+    const system = planPrompt({ name: plan.name, subject: plan.subject, date: fmtDay(plan.exam, LONG_DAY), days: daysLeft(plan.exam), about: st.about, lang: st.lang });
+    await router.stream({ system, messages: [planMessage({ notes: plan.notes + (plan.extra || ''), files: plan.files.filter((f) => !f.gone) })], maxTokens: 4096 }, (txt) => {
+      for (const obj of parser.push(txt)) {
+        const t = parseTopic(obj);
+        if (t && !topics.some((x) => x.name.toLowerCase() === t.name.toLowerCase())) topics.push(t);
+      }
+    });
+    if (topics.length < 2) throw new TutorError('format', 'Keine Themen erkannt');
+    setTopics(plan, topics.slice(0, 14));
+  } catch (e) {
+    plan.status = 'failed'; plan.error = planError(e); plan.errCode = e.code || '';
+  } finally {
+    await plans.put(plan).catch(() => {});
+    PLAN_BUSY.delete(id);
+    renderPlans(); renderPlanStrip();
+  }
+}
+
+function planItemButton(p, it) {
+  const b = h('button', `plan-item k-${it.kind}`); b.type = 'button';
+  b.appendChild(h('b', '', itemTitle(it)));
+  b.appendChild(h('span', '', it.late ? `${KIND[it.kind]}, von ${fmtDay(it.date)}` : KIND[it.kind]));
+  b.onclick = () => startPlanItem(p.id, it.id);
+  return b;
+}
+function nextUp(p) {
+  const today = planDay();
+  for (const d of p.days) if (d.date > today) { const it = d.items.find((x) => !x.done); if (it) return { date: d.date, it }; }
+  return null;
+}
+
+async function renderPlans() {
+  if (document.body.dataset.view !== 'plan') return;
+  const all = await plans.all().catch(() => []);
+  const list = $('planList'); list.replaceChildren();
+  $('planEmpty').hidden = all.length > 0;
+  for (const p of all) list.appendChild(planCard(p));
+}
+
+function planCard(p) {
+  const card = h('article', 'card plan-card');
+  card.appendChild(h('h2', '', p.name));
+  card.appendChild(h('p', 'muted pc-when', `${fmtDay(p.exam, LONG_DAY)} · ${whenExam(p.exam)}${p.subject ? ' · ' + p.subject : ''}`));
+  const actions = h('div', 'actions');
+  const act = (label, fn, cls = 'secondary') => { const b = h('button', cls, label); b.type = 'button'; b.onclick = fn; actions.appendChild(b); };
+  const del = () => act('Löschen', () => deletePlan(p), 'danger');
+  const busy = PLAN_BUSY.get(p.id);
+  if (busy || p.status === 'new') {
+    card.appendChild(h('p', 'pc-busy', busy || 'Der Plan ist noch nicht fertig.'));
+    if (!busy) { act('Weiter', () => analyzePlan(p.id)); del(); card.appendChild(actions); }
+    return card;
+  }
+  if (p.status === 'failed') {
+    card.appendChild(h('p', 'pc-error', p.error || 'Das hat nicht geklappt.'));
+    act('Nochmal versuchen', () => analyzePlan(p.id), 'primary');
+    if (p.errCode === 'link_bad') act('Ohne YouTube-Video', async () => { for (const f of p.files) if (f.link) f.gone = true; await plans.put(p); analyzePlan(p.id); });
+    const own = topicsFromNotes(p.notes);
+    if (own.length) act('Nur mit meinen Stichworten planen', async () => { setTopics(p, own); await plans.put(p); renderPlans(); renderPlanStrip(); });
+    del(); card.appendChild(actions);
+    return card;
+  }
+  const pr = progress(p);
+  const bar = h('div', 'rv-prog'); const fill = h('span'); fill.style.width = `${pr.total ? (pr.done / pr.total) * 100 : 0}%`; bar.appendChild(fill);
+  card.appendChild(bar);
+  card.appendChild(h('p', 'muted pc-prog', `${pr.done} von ${pr.total} Sitzungen erledigt`));
+  const past = daysLeft(p.exam) < 0;
+  const t = past ? [] : todayItems(p);
+  if (!past) {
+    card.appendChild(h('h3', '', 'Heute'));
+    if (t.length) { const ul = h('ul', 'ps-today'); for (const it of t) { const li = h('li'); li.appendChild(planItemButton(p, it)); ul.appendChild(li); } card.appendChild(ul); }
+    else { const n = nextUp(p); card.appendChild(h('p', 'muted', n ? `Heute ist nichts dran. Als Nächstes am ${fmtDay(n.date)}: ${itemTitle(n.it)}.` : 'Alles erledigt. Viel Erfolg!')); }
+  }
+  // ganzer Plan
+  const det = h('details', 'pc-days'); det.appendChild(h('summary', '', 'Ganzer Plan'));
+  const today = planDay();
+  for (const d of p.days) {
+    const day = h('div', 'pc-day' + (d.date === today ? ' today' : ''));
+    day.appendChild(h('p', 'pc-date', d.date === today ? `Heute, ${fmtDay(d.date)}` : fmtDay(d.date)));
+    const ul = h('ul');
+    for (const it of d.items) {
+      const li = h('li', it.done ? 'done' : '');
+      if (it.done && it.lesson) { const a = h('button', 'link', `✓ ${itemTitle(it)}`); a.type = 'button'; a.onclick = () => { location.hash = '#/l/' + it.lesson; }; li.appendChild(a); }
+      else li.appendChild(h('span', '', `${it.done ? '✓ ' : ''}${itemTitle(it)}`));
+      li.appendChild(h('span', 'muted', ` · ${KIND[it.kind]}`));
+      ul.appendChild(li);
+    }
+    day.appendChild(ul); det.appendChild(day);
+  }
+  card.appendChild(det);
+  const td = h('details', 'pc-topics'); td.appendChild(h('summary', '', 'Wahrscheinliche Themen'));
+  const tl = h('ul');
+  for (const x of p.topics) { const li = h('li'); li.appendChild(h('b', '', x.name)); li.appendChild(h('span', `muted prio p${x.prio}`, ` · ${PRIO[x.prio]}${x.why ? ', ' + x.why : ''}`)); tl.appendChild(li); }
+  td.appendChild(tl); card.appendChild(td);
+  if (!past && t.some((x) => x.late)) act('Verpasstes neu verteilen', async () => { const np = replan(p); await plans.put(np); renderPlans(); renderPlanStrip(); toast('Neu verteilt bis zur Prüfung'); }, 'primary');
+  del();
+  card.appendChild(actions);
+  return card;
+}
+
+async function deletePlan(p) {
+  if (!confirm(`„${p.name}“ und den Plan löschen? Die Lektionen daraus bleiben.`)) return;
+  const ids = (p.files || []).map((f) => f.id).filter(Boolean);
+  if (ids.length) await blobs.remove(ids).catch(() => {});
+  await plans.remove(p.id).catch(() => {});
+  renderPlans(); renderPlanStrip();
+}
+
+async function startPlanItem(planId, itemId) {
+  const p = await plans.get(planId).catch(() => null);
+  const it = p?.days.flatMap((d) => d.items).find((x) => x.id === itemId);
+  if (!it) return;
+  const st = settings.get();
+  if (!st.geminiKey && !st.groqKey) { openSetup(); return; }
+  speaker.unlock();
+  let refs = (p.files || []).filter((f) => !f.gone).map((f) => ({ ...f, planFile: true }));
+  if (!st.geminiKey && refs.length) { refs = []; toast('Ohne Gemini-Schlüssel geht es ohne deine Unterlagen weiter.'); }
+  const ctx = `Das gehört zu meinem Prüfungsplan für „${p.name}“ am ${fmtDay(p.exam, LONG_DAY)}.`;
+  const topic = p.topics.find((x) => x.name === it.topic);
+  const why = topic?.why ? ` Warum es wichtig ist: ${topic.why}.` : '';
+  const base = { refs, fileNames: refs.map((f) => f.name), plan: { id: p.id, item: it.id }, subject: p.subject };
+  if (it.kind === 'explain') await beginLesson({ ...base, mode: 'feynman', audience: 'pruefer', text: `${it.topic}\n\n${ctx}`, title: `${it.topic} erklären` });
+  else if (it.kind === 'exam') {
+    const top = p.topics.filter((x) => x.prio >= 2).map((x) => x.name);
+    await beginLesson({ ...base, mode: 'exam', title: `Generalprobe: ${p.name}`, text: `Generalprobe vor der Prüfung: Geh mit mir die wichtigsten Themen noch einmal durch, vor allem ${top.join(', ') || 'alles aus den Unterlagen'}. Achte besonders auf typische Fallen.\n\n${ctx}` });
+  } else await beginLesson({ ...base, mode: refs.length ? 'exam' : 'topic', text: `${it.topic}\n\n${ctx}${why}`, title: it.topic });
+}
+
+// Fertige Lektion aus dem Plan abhaken und sagen, was heute noch dran ist
+async function markPlanDone(sess) {
+  const l = sess.l;
+  const p = await plans.get(l.plan.id).catch(() => null);
+  const it = p?.days.flatMap((d) => d.items).find((x) => x.id === l.plan.item);
+  if (!it || it.done) return;
+  it.done = true; it.lesson = l.id;
+  await plans.put(p).catch(() => {});
+  if (S.session !== sess) return;
+  const next = todayItems(p)[0];
+  addSys(`Im Prüfungsplan „${p.name}“ abgehakt.${next ? ` Heute noch dran: ${itemTitle(next)}.` : ' Für heute ist alles erledigt.'}`,
+    next ? [['Weiter im Plan', () => startPlanItem(p.id, next.id)]] : []);
+}
+
+async function renderPlanStrip() {
+  const all = (await plans.all().catch(() => [])).filter((p) => p.status === 'ready' && daysLeft(p.exam) >= 0);
+  const wrap = $('planWrap');
+  wrap.hidden = !all.length;
+  if (!all.length) return;
+  const p = all[0]; // die nächste Prüfung
+  $('psName').textContent = p.name;
+  $('psWhen').textContent = whenExam(p.exam)[0].toUpperCase() + whenExam(p.exam).slice(1);
+  const u = $('psToday'); u.replaceChildren();
+  const t = todayItems(p);
+  if (t.length) for (const it of t.slice(0, 4)) { const li = h('li'); li.appendChild(planItemButton(p, it)); u.appendChild(li); }
+  else { const n = nextUp(p); u.appendChild(h('li', 'muted ps-none', n ? `Für heute erledigt. Am ${fmtDay(n.date)}: ${itemTitle(n.it)}` : 'Alles erledigt. Viel Erfolg!')); }
 }
 
 // ---------------- Karteikarten: tägliche Wiederholung ----------------
@@ -1125,7 +1561,7 @@ function lessonItem(l, { del = false } = {}) {
   const li = h('li');
   const b = h('button', 'lesson-item'); b.type = 'button';
   b.appendChild(h('span', 'lt', l.title || 'Lektion'));
-  b.appendChild(h('span', 'lm', `${MODE_NAME[l.mode] || ''}, ${fmtDate(l.updated)}${l.done ? '' : ', nicht fertig'}`));
+  b.appendChild(h('span', 'lm', `${l.subject ? l.subject + ' · ' : ''}${MODE_NAME[l.mode] || ''}, ${fmtDate(l.updated)}${l.done ? '' : ', nicht fertig'}`));
   b.onclick = () => { location.hash = '#/l/' + l.id; };
   li.appendChild(b);
   if (del) {
@@ -1141,16 +1577,38 @@ function lessonItem(l, { del = false } = {}) {
   }
   return li;
 }
+// Fächer der Lektionen, häufigste zuerst
+function subjectsOf(all) {
+  const n = new Map();
+  for (const l of all) if (l.subject) n.set(l.subject, (n.get(l.subject) || 0) + 1);
+  return [...n.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'de')).map(([x, c]) => ({ name: x, count: c }));
+}
 async function renderRecent() {
   const all = await lessons.list().catch(() => []);
+  S.subjects = subjectsOf(all).map((x) => x.name);
   $('recentWrap').hidden = !all.length;
   const u = $('recent'); u.replaceChildren();
   all.slice(0, 3).forEach((l) => u.appendChild(lessonItem(l)));
 }
 async function renderList() {
   const all = await lessons.list().catch(() => []);
+  const subs = subjectsOf(all);
+  S.subjects = subs.map((x) => x.name);
+  const none = all.filter((l) => !l.subject).length;
+  if (S.listFilter && S.listFilter !== '-' && !S.subjects.includes(S.listFilter)) S.listFilter = '';
+  // Filter nach Fach (nur wenn es mindestens ein Fach gibt)
+  const bar = $('subjFilter'); bar.replaceChildren();
+  bar.hidden = !subs.length;
+  const opts = [['', `Alle (${all.length})`], ...subs.map((x) => [x.name, `${x.name} (${x.count})`]), ...(none && subs.length ? [['-', `Ohne Fach (${none})`]] : [])];
+  for (const [val, label] of opts) {
+    const c = h('button', 'chip', label); c.type = 'button'; c.setAttribute('role', 'radio');
+    c.setAttribute('aria-checked', String(S.listFilter === val));
+    c.onclick = () => { S.listFilter = val; renderList(); };
+    bar.appendChild(c);
+  }
+  const shown = all.filter((l) => !S.listFilter || (S.listFilter === '-' ? !l.subject : l.subject === S.listFilter));
   const u = $('allList'); u.replaceChildren();
-  all.forEach((l) => u.appendChild(lessonItem(l, { del: true })));
+  shown.forEach((l) => u.appendChild(lessonItem(l, { del: true })));
   $('listEmpty').hidden = all.length > 0;
 }
 $('toLessons').onclick = () => { location.hash = '#/lektionen'; };
@@ -1280,11 +1738,11 @@ $('testKeys').onclick = async () => {
   out.textContent = lines.join('. ') + '.';
 };
 $('wipe').onclick = async () => {
-  if (!confirm('Wirklich alle Lektionen und Karteikarten löschen? Das lässt sich nicht rückgängig machen.')) return;
+  if (!confirm('Wirklich alle Lektionen, Karteikarten und Prüfungspläne löschen? Das lässt sich nicht rückgängig machen.')) return;
   if (S.session) { S.session.stop(false); S.session = null; }
-  try { await lessons.clear(); await blobs.clear().catch(() => {}); await cards.clear().catch(() => {}); toast('Alles gelöscht'); }
+  try { await lessons.clear(); await blobs.clear().catch(() => {}); await cards.clear().catch(() => {}); await plans.clear().catch(() => {}); toast('Alles gelöscht'); }
   catch { toast('Löschen hat nicht geklappt. Lade die Seite neu und versuch es nochmal.'); }
-  renderRecent(); renderDue();
+  renderRecent(); renderDue(); renderPlanStrip();
 };
 
 // Ersteinrichtung
